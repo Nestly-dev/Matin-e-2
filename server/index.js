@@ -14,6 +14,8 @@ const express = require("express");
 const cors = require("cors");
 const { Server } = require("socket.io");
 const { catalogRouter, isTmdbImage } = require("./catalog");
+const { getIceServers, hasRelay } = require("./ice");
+const { loloRouter } = require("./lolo");
 
 const PORT = process.env.PORT || 4000;
 // How long someone can be disconnected before we treat them as gone.
@@ -138,8 +140,19 @@ app.post("/api/rooms", (req, res) => {
 // Movie listings (trending, new releases, search…) — see catalog.js
 app.use("/api/catalog", catalogRouter);
 
+// Lolo, the movie-picking assistant — see lolo.js
+app.use("/api/lolo", loloRouter);
+
 // Render pings this to check the server is alive before sending people to it.
 app.get("/api/health", (req, res) => res.json({ ok: true, rooms: rooms.size }));
+
+// Connection servers for screen sharing and voice (see ice.js). "relay" tells you at a glance
+// whether a TURN relay is set up.
+app.get("/api/ice", async (req, res) => {
+  const iceServers = await getIceServers();
+  res.set("Cache-Control", "no-store");
+  res.json({ iceServers, relay: hasRelay(iceServers) });
+});
 
 app.get("/api/rooms/:id", (req, res) => {
   const room = rooms.get(req.params.id);

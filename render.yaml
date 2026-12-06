@@ -15,3 +15,11 @@ services:
       # Movie listings: paste your TMDB "API Read Access Token" in the Render dashboard.
       - key: TMDB_READ_TOKEN
         sync: false
+      # Relay server for screen sharing and voice across strict networks (see README).
+      - key: CLOUDFLARE_TURN_KEY_ID
+        sync: false
+      - key: CLOUDFLARE_TURN_API_TOKEN
+        sync: false
+      # Lolo's chat (Claude API key from platform.claude.com → Settings → API keys).
+      - key: ANTHROPIC_API_KEY
+        sync: false

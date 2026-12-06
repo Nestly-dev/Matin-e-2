@@ -35,6 +35,7 @@ export default function BrowseLayout() {
           <NavLink to="/" end>Home</NavLink>
           <NavLink to="/movies">Movies</NavLink>
           <NavLink to="/tv">TV shows</NavLink>
+          <NavLink to="/lolo" className="nav-lolo">Lolo</NavLink>
           <NavLink to="/together">Watch together</NavLink>
         </nav>
         <form className="search" role="search" onSubmit={submit}>

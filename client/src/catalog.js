@@ -108,3 +108,53 @@ export async function createRoom(pick) {
   if (!res.ok) throw new Error("Couldn't open a room.");
   return (await res.json()).roomId;
 }
+
+// ---------- Lolo: her movie taste, kept on this device ----------
+const TASTE_KEY = "matinee-lolo-taste";
+const EMPTY_TASTE = { lovedGenres: [], avoidGenres: [], likes: [], dislikes: [], notes: [], passed: [] };
+const slim = (m) => ({ id: m.id, title: m.title, year: m.year, genres: m.genres || [], poster: m.poster || null });
+
+export function useLoloTaste() {
+  const taste = { ...EMPTY_TASTE, ...useStored(TASTE_KEY, EMPTY_TASTE) };
+  const update = (fn) => write(TASTE_KEY, fn({ ...EMPTY_TASTE, ...read(TASTE_KEY, EMPTY_TASTE) }));
+  const without = (arr, id) => arr.filter((m) => m.id !== id);
+  return {
+    taste,
+    // She has told Lolo enough to start recommending.
+    ready: taste.likes.length >= 3 || taste.lovedGenres.length > 0,
+    setGenres: (lovedGenres, avoidGenres) => update((t) => ({ ...t, lovedGenres, avoidGenres })),
+    love: (m) => update((t) => ({ ...t, likes: [...without(t.likes, m.id), slim(m)].slice(-60), dislikes: without(t.dislikes, m.id) })),
+    notForMe: (m) => update((t) => ({
+      ...t, dislikes: [...without(t.dislikes, m.id), slim(m)].slice(-40), likes: without(t.likes, m.id),
+      passed: [...t.passed.filter((id) => id !== m.id), m.id].slice(-80),
+    })),
+    // Shown but skipped: don't suggest again for a while, but it isn't a dislike.
+    pass: (m) => update((t) => ({ ...t, passed: [...t.passed.filter((id) => id !== m.id), m.id].slice(-80) })),
+    unlike: (id) => update((t) => ({ ...t, likes: without(t.likes, id) })),
+    undislike: (id) => update((t) => ({ ...t, dislikes: without(t.dislikes, id) })),
+    addNotes: (notes) => update((t) => ({ ...t, notes: [...t.notes, ...notes.filter((n) => !t.notes.includes(n))].slice(-15) })),
+    removeNote: (n) => update((t) => ({ ...t, notes: t.notes.filter((x) => x !== n) })),
+    reset: () => write(TASTE_KEY, EMPTY_TASTE),
+  };
+}
+
+// What we send to the server: the taste without posters (smaller, nothing it needs).
+export const tasteForServer = (t) => ({
+  ...t,
+  likes: t.likes.map(({ poster, ...m }) => m),
+  dislikes: t.dislikes.map(({ poster, ...m }) => m),
+});
+
+export async function loloPost(path, body) {
+  let res;
+  try {
+    res = await fetch(`${API}/api/lolo${path}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+  } catch {
+    throw new CatalogError("network", "Can't reach the Matinée server.");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new CatalogError(data.error || "upstream", data.message || "Lolo couldn't answer right now.");
+  return data;
+}

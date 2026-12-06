@@ -185,4 +185,9 @@ router.get("/:type(movie|tv)/:id", async (req, res) => {
 // Only accept image links from TMDB's image server (used when a room stores "tonight's pick").
 const isTmdbImage = (u) => typeof u === "string" && u.startsWith(IMG_BASE + "/") && u.length < 300;
 
-module.exports = { catalogRouter: router, isTmdbImage, catalogConfigured: configured };
+// Helpers shared with Lolo (lolo.js), so both use the same cache and the same movie shape.
+const MINUTE = MIN;
+module.exports = {
+  catalogRouter: router, isTmdbImage, catalogConfigured: configured,
+  tmdb, cached, genres, shapeItem, shapeList, REGION, MINUTE,
+};

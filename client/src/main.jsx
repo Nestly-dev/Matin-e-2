@@ -6,10 +6,12 @@ import HomeTab from "./pages/HomeTab.jsx";
 import CatalogTab from "./pages/CatalogTab.jsx";
 import TogetherTab from "./pages/TogetherTab.jsx";
 import SearchTab from "./pages/SearchTab.jsx";
+import LoloTab from "./pages/LoloTab.jsx";
 import Room from "./pages/Room.jsx";
 import ErrorBoundary from "./ErrorBoundary.jsx";
 import "./styles.css";
 import "./browse.css";
+import "./lolo.css";
 
 ReactDOM.createRoot(document.getElementById("root")).render(
   <ErrorBoundary>
@@ -21,6 +23,7 @@ ReactDOM.createRoot(document.getElementById("root")).render(
           <Route path="/tv" element={<CatalogTab key="tv" type="tv" />} />
           <Route path="/together" element={<TogetherTab />} />
           <Route path="/search" element={<SearchTab />} />
+          <Route path="/lolo" element={<LoloTab />} />
         </Route>
         <Route path="/room/:roomId" element={<Room />} />
       </Routes>

@@ -6,6 +6,8 @@ import { useVoice } from "../useVoice.js";
 import SyncStage, { syncSnapshot } from "../SyncStage.jsx";
 import { rememberRoom } from "../catalog.js";
 import { playChime } from "../sound.js";
+import ChatPanel from "../components/ChatPanel.jsx";
+import { FloatingChat, pipSupported, usePictureInPicture } from "../components/FloatingChat.jsx";
 
 const EMOJIS = ["😂", "😱", "😭", "❤️", "🔥", "🍿"];
 const canShare = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia;
@@ -21,7 +23,7 @@ export default function Room() {
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState("");
   const [replyTo, setReplyTo] = useState(null); // the message being replied to, if any
-  const draftRef = useRef(null);
+  const pip = usePictureInPicture(); // the floating mini chat window
   // Chat sound on/off, remembered on this device. On by default.
   const [chatSound, setChatSound] = useState(() => {
     try { return localStorage.getItem("matinee-chat-sound") !== "off"; } catch { return true; }
@@ -229,13 +231,22 @@ export default function Room() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voice.micError]);
 
-  const sendChat = (e) => {
-    e.preventDefault();
+  const sendChat = () => {
     if (!draft.trim()) return;
     socket.emit("chat", { text: draft, replyTo: replyTo?.id || null });
     setReplyTo(null);
     setDraft("");
   };
+
+  // Pop the mini chat out on its own when you switch to another tab or app. Chrome only allows
+  // this while your mic is on or the room is playing sound; otherwise use the "Pop out" button.
+  useEffect(() => {
+    if (!pipSupported || !("mediaSession" in navigator)) return;
+    try { navigator.mediaSession.setActionHandler("enterpictureinpicture", () => { pip.open(); }); } catch { /* not supported */ }
+    return () => {
+      try { navigator.mediaSession.setActionHandler("enterpictureinpicture", null); } catch { /* fine */ }
+    };
+  }, [pip.open]);
 
   // ----- Name gate -----
   if (!name) {
@@ -274,6 +285,10 @@ export default function Room() {
   }
 
   const sharer = members.find((m) => m.id === sharerId);
+  // One line for the floating window: what's on screen right now.
+  const miniStatus = mode === "sync"
+    ? (sync?.source ? (sync.playing ? "▶ Playing" : "❚❚ Paused") : "Choosing a movie")
+    : (sharerId ? (sharerId === selfId ? "● You're sharing" : `● Live from ${sharer?.name || "someone"}`) : "Nothing shared yet");
   const someoneElseSharing = sharerId && !isSharer;
 
   return (
@@ -379,34 +394,31 @@ export default function Room() {
         </div>
       </main>
 
-      <aside className="chat" aria-hidden={!chatOpen}>
-        <div className="chat-head">
-          <h3>Lobby chat</h3>
-          <span>{members.length} here</span>
-          <button type="button" className={`sound-toggle ${chatSound ? "" : "off"}`} onClick={toggleChatSound}
-            aria-pressed={chatSound} title={chatSound ? "Message sounds on (click to mute)" : "Message sounds off (click to turn on)"}
-            aria-label={chatSound ? "Mute message sounds" : "Turn on message sounds"}>
-            <BellIcon off={!chatSound} />
-          </button>
-        </div>
-        <ChatList messages={messages} selfId={selfId}
-          onReply={(m) => { setReplyTo(m); draftRef.current?.focus(); }} />
-        {replyTo && (
-          <div className="reply-bar">
-            <span className="reply-bar-text">
-              Replying to <b style={{ color: replyTo.color }}>{replyTo.from === selfId ? "yourself" : replyTo.name}</b>
-              <span className="reply-bar-quote">{replyTo.text}</span>
-            </span>
-            <button type="button" onClick={() => setReplyTo(null)} aria-label="Cancel reply">✕</button>
-          </div>
-        )}
-        <form className="chat-form" onSubmit={sendChat}>
-          <input ref={draftRef} value={draft} onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Escape" && replyTo) setReplyTo(null); }}
-            placeholder={replyTo ? `Reply to ${replyTo.from === selfId ? "yourself" : replyTo.name}…` : "Say something…"} maxLength={500} />
-          <button className="btn btn-primary btn-sm" type="submit">Send</button>
-        </form>
-      </aside>
+      <ChatPanel hidden={!chatOpen} messages={messages} selfId={selfId} peopleCount={members.length}
+          chatSound={chatSound} onToggleSound={toggleChatSound} replyTo={replyTo} setReplyTo={setReplyTo}
+          draft={draft} setDraft={setDraft} onSend={sendChat}
+          headExtra={pipSupported && (
+            <button type="button" className="sound-toggle popout" onClick={() => (pip.pipWindow ? pip.close() : pip.open())}
+              title={pip.pipWindow ? "Close the floating chat" : "Pop the chat out into a small window that stays on top"}
+              aria-label={pip.pipWindow ? "Close floating chat" : "Pop out chat"} aria-pressed={!!pip.pipWindow}>
+              <PopOutIcon />
+            </button>
+          )} />
+
+      <FloatingChat
+        pipWindow={pip.pipWindow}
+        status={miniStatus}
+        members={members}
+        speaking={voice.speaking}
+        selfId={selfId}
+        emojis={EMOJIS}
+        onReact={(e) => socket.emit("reaction", { emoji: e })}
+        mic={{ on: voice.micOn, toggle: onMic }}
+        floaters={floaters}
+        chat={<ChatPanel className="chat mini-chat" messages={messages} selfId={selfId} peopleCount={members.length}
+          chatSound={chatSound} onToggleSound={toggleChatSound} replyTo={replyTo} setReplyTo={setReplyTo}
+          draft={draft} setDraft={setDraft} onSend={sendChat} />}
+      />
 
       {toast && <div className="toast">{toast}</div>}
     </div>
@@ -419,13 +431,12 @@ function fmtTime(t) {
   return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
 
-function BellIcon({ off }) {
+function PopOutIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
-      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
-      {off && <path d="M3 3l18 18" />}
+      <rect x="3" y="5" width="14" height="14" rx="2" />
+      <path d="M13 3h8v8M21 3l-9 9" />
     </svg>
   );
 }
@@ -451,6 +462,7 @@ function StatsPill({ stats, isSharer }) {
       {isSharer ? "Sending " : ""}{isSharer && stats.auto ? "Auto " : ""}{p} · {stats.fps} fps · {stats.mbps.toFixed(1)} Mbps
       {isSharer && stats.uploadMbps != null && <> · upload ≈ {stats.uploadMbps.toFixed(1)} Mbps</>}
       {isSharer && reason && <em> · lowered: {reason}</em>}
+      {stats.relayed && <span className="via-relay" title="Your networks couldn't connect directly, so the video goes through the relay server"> · via relay</span>}
     </span>
   );
 }
@@ -577,54 +589,6 @@ function Stage({ isSharer, localStream, remoteStream, connState, sharerName, som
           <span key={f.id} className="floater" style={{ left: `${f.left}%` }}>{f.emoji}</span>
         ))}
       </div>
-    </div>
-  );
-}
-
-function ChatList({ messages, selfId, onReply }) {
-  const endRef = useRef(null);
-  const listRef = useRef(null);
-
-  // Tapping a quote scrolls to the original message and briefly highlights it.
-  const jumpTo = (id) => {
-    const el = listRef.current?.querySelector(`[data-msg="${CSS.escape(id)}"]`);
-    if (!el) return;
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
-    el.classList.remove("flash");
-    void el.offsetWidth; // restart the highlight if it's tapped twice
-    el.classList.add("flash");
-    setTimeout(() => el.classList.remove("flash"), 1600);
-  };
-  // Braces matter: an effect may only return a cleanup function. Newer Chrome makes
-  // scrollIntoView return a Promise, which React would later try to call and crash.
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
-  return (
-    <div className="chat-list" ref={listRef}>
-      {messages.length === 0 && <p className="chat-empty">No messages yet. Say hi 👋</p>}
-      {messages.map((m) =>
-        m.kind === "system" ? (
-          <p key={m.id} className="msg-system">{m.text}</p>
-        ) : (
-          <div key={m.id} className={`msg-row ${m.from === selfId ? "mine" : ""}`}>
-            <div className={`msg ${m.from === selfId ? "mine" : ""}`} data-msg={m.id}>
-              <span className="msg-name" style={{ color: m.color }}>{m.from === selfId ? "You" : m.name}</span>
-              {m.reply && (
-                <button type="button" className="msg-quote" style={{ "--qc": m.reply.color }} onClick={() => jumpTo(m.reply.id)}
-                  title="Show the original message">
-                  <b>{m.reply.from === selfId ? "You" : m.reply.name}</b>
-                  <span>{m.reply.text}</span>
-                </button>
-              )}
-              <p>{m.text}</p>
-            </div>
-            <button type="button" className="msg-reply-btn" onClick={() => onReply(m)}
-              aria-label={`Reply to ${m.from === selfId ? "your message" : m.name}`} title="Reply">↩</button>
-          </div>
-        )
-      )}
-      <div ref={endRef} />
     </div>
   );
 }

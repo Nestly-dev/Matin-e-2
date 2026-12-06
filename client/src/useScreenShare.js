@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { socket, clientId } from "./socket.js";
-import { iceServers } from "./ice.js";
+import { loadIceServers, iceServersNow } from "./ice.js";
 
 /**
  * Quality presets the sharer can switch between live.
@@ -164,7 +164,8 @@ export function useScreenShare({ selfId, sharerId }) {
     peersRef.current.clear();
   };
 
-  const makePeer = (peerId) => {
+  const makePeer = async (peerId) => {
+    const iceServers = await loadIceServers(); // includes the relay, if the server has one
     closePeer(peerId);
     const pc = new RTCPeerConnection({ iceServers });
     pc.onicecandidate = (e) => {
@@ -233,10 +234,38 @@ export function useScreenShare({ selfId, sharerId }) {
 
   // ----- Signaling handlers -----
   useEffect(() => {
+    // Sharer: when a viewer's connection wobbles, find a new route ("ICE restart") instead of
+    // tearing down the video. Much faster than starting over, and the picture keeps its place.
+    const restartIce = async (to, pc) => {
+      if (peersRef.current.get(to) !== pc || pc.connectionState === "connected" || pc.signalingState !== "stable") return;
+      if ((pc.__restarts || 0) >= 3) return; // after 3 tries, the viewer starts over on its own
+      pc.__restarts = (pc.__restarts || 0) + 1;
+      try { pc.setConfiguration({ ...pc.getConfiguration(), iceServers: await loadIceServers() }); } catch { /* keep old */ }
+      const offer = await pc.createOffer({ iceRestart: true });
+      await pc.setLocalDescription(offer);
+      socket.emit("signal", { to, data: { type: "offer", sdp: pc.localDescription, restart: true } });
+    };
+
+    const watchViewer = (to, pc) => {
+      pc.onconnectionstatechange = () => {
+        if (peersRef.current.get(to) !== pc) return;
+        const s = pc.connectionState;
+        clearTimeout(pc.__restartTimer);
+        if (s === "connected") pc.__restarts = 0;
+        if (s === "disconnected" || s === "failed") {
+          // "disconnected" often heals in a second or two; "failed" won't.
+          pc.__restartTimer = setTimeout(() => {
+            chainRef.current = chainRef.current.then(() => restartIce(to, pc)).catch((e) => console.warn("ice restart", e));
+          }, s === "failed" ? 0 : 2500);
+        }
+      };
+    };
+
     const onViewerReady = async ({ from }) => {
       const stream = localRef.current;
       if (!stream) return;
-      const pc = makePeer(from);
+      const pc = await makePeer(from);
+      watchViewer(from, pc);
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
       preferCodecs(pc);
       const offer = await pc.createOffer();
@@ -245,9 +274,20 @@ export function useScreenShare({ selfId, sharerId }) {
     };
 
     const handleSignal = async ({ from, data }) => {
+      if (data.type === "offer" && data.restart) {
+        // The sharer found a new route for our existing connection: answer on the same one.
+        const pc = peersRef.current.get(from);
+        if (pc && pc.signalingState !== "closed") {
+          await pc.setRemoteDescription(data.sdp);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          socket.emit("signal", { to: from, data: { type: "answer", sdp: pc.localDescription } });
+          return;
+        }
+      }
       if (data.type === "offer") {
         // I'm a viewer receiving the sharer's stream.
-        const pc = makePeer(from);
+        const pc = await makePeer(from);
         setConnState("connecting");
         pc.ontrack = (e) => setRemoteStream(e.streams[0]);
         pc.onconnectionstatechange = () => {
@@ -259,10 +299,12 @@ export function useScreenShare({ selfId, sharerId }) {
             retryRef.current.count = 0;
           } else if (s === "failed") {
             setConnState("failed");
-            scheduleRetry(); // try again on our own instead of leaving a frozen screen
+            // The sharer tries a quick repair first (ICE restart); if that hasn't worked in a
+            // few seconds, start over from scratch instead of leaving a frozen screen.
+            scheduleRetry(6000);
           } else if (s === "disconnected") {
-            // Often recovers by itself within a few seconds; if not, reconnect.
-            scheduleRetry(5000);
+            // Often recovers by itself or via the sharer's repair; if not, reconnect.
+            scheduleRetry(12000);
           } else if (s === "connecting" || s === "new") setConnState("connecting");
         };
         await pc.setRemoteDescription(data.sdp);
@@ -373,6 +415,10 @@ export function useScreenShare({ selfId, sharerId }) {
         if (r.kind === "video" && (r.type === "inbound-rtp" || r.type === "outbound-rtp")) video = r;
         if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded") pair = r;
       });
+      // Is the video going straight between the two of you, or through the relay?
+      const local = pair?.localCandidateId ? report.get(pair.localCandidateId) : null;
+      const remote = pair?.remoteCandidateId ? report.get(pair.remoteCandidateId) : null;
+      const relayed = local?.candidateType === "relay" || remote?.candidateType === "relay";
       if (!video) return;
       const bytes = video.bytesReceived ?? video.bytesSent ?? 0;
       const mbps = prev ? ((bytes - prev.bytes) * 8) / ((video.timestamp - prev.t) * 1000) : 0;
@@ -390,6 +436,7 @@ export function useScreenShare({ selfId, sharerId }) {
         rttMs: pair?.currentRoundTripTime ? Math.round(pair.currentRoundTripTime * 1000) : null,
         // Sharer only: Chrome's estimate of how fast we can upload to this viewer right now.
         uploadMbps: pair?.availableOutgoingBitrate ? pair.availableOutgoingBitrate / 1e6 : null,
+        relayed,
         auto: !!qualityRef.current.adaptive,
       });
     }, 1000);

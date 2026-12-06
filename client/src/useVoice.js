@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { socket, clientId } from "./socket.js";
-import { iceServers } from "./ice.js";
+import { loadIceServers } from "./ice.js";
 
 /**
  * Voice chat between everyone in the room.
@@ -95,7 +95,8 @@ export function useVoice({ selfId, members }) {
     peers.current.delete(id);
   };
 
-  const createPeer = (id) => {
+  const createPeer = async (id) => {
+    const iceServers = await loadIceServers(); // includes the relay, if the server has one
     closePeer(id);
     const pc = new RTCPeerConnection({ iceServers });
     const entry = { pc, audio: null, pending: [], retry: null };
@@ -131,7 +132,7 @@ export function useVoice({ selfId, members }) {
   };
 
   const startCall = async (id) => {
-    const { pc } = createPeer(id);
+    const { pc } = await createPeer(id);
     const t = pc.addTransceiver("audio", { direction: "sendrecv" });
     if (micRef.current) await t.sender.replaceTrack(micRef.current);
     const offer = await pc.createOffer();
@@ -155,7 +156,7 @@ export function useVoice({ selfId, members }) {
       return;
     }
     if (data.type === "offer") {
-      const entry = createPeer(from);
+      const entry = await createPeer(from);
       const { pc } = entry;
       await pc.setRemoteDescription(data.sdp);
       const t = voiceTransceiver(pc);

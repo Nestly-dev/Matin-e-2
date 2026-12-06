@@ -40,17 +40,23 @@ It's one Node app that also serves the built React site. On Render, Railway or s
 
 It must be served over **HTTPS** (those hosts do this for you), because browsers only allow screen capture on secure pages.
 
-## If the video won't connect
+## If the video won't connect (relay server)
 
-WebRTC tries to connect the two browsers directly. On some strict networks (some campus or mobile networks) that fails, and you need a **TURN relay** server. Add these to `client/.env` before building:
+Screen sharing and voice connect the browsers directly. Across strict networks (campus Wi-Fi, mobile data, different countries) that often fails: you get stuck on "Connecting…" or the video drops. A **TURN relay** fixes it. The settings live on the server, so no passwords end up in the website's code.
 
-```
-VITE_TURN_URL=turn:your-turn-host:3478
-VITE_TURN_USERNAME=...
-VITE_TURN_CREDENTIAL=...
-```
+Cloudflare's relay is free up to 1,000 GB a month:
 
-Metered.ca and Twilio both offer TURN; Metered has a free tier.
+1. Cloudflare dashboard → Realtime (may be called Calls) → TURN Server → create a TURN key.
+2. Render → your service → Environment → add `CLOUDFLARE_TURN_KEY_ID` (the key's ID) and `CLOUDFLARE_TURN_API_TOKEN` (its API token) → Save.
+3. Check it: open `https://<your-app>.onrender.com/api/ice`. It should say `"relay":true`.
+
+Any other TURN provider with a fixed login works too: set `TURN_URLS` (comma-separated), `TURN_USERNAME`, `TURN_CREDENTIAL`.
+
+When a connection wobbles, the sharer now finds a new route on the same connection ("ICE restart") instead of restarting the video. The stats on the video say "via relay" when the relay is in use.
+
+## Floating chat
+
+The ⧉ button in the chat header pops the chat (with replies, reactions and the mic) into a small window that stays on top of other apps. Chrome can also open it by itself when you switch tabs, if your mic is on or the room is playing sound. Needs Chrome or Edge on a computer.
 
 ## Limits worth knowing
 
@@ -72,3 +78,10 @@ It's free for non-commercial projects.
 The key stays on the server; the browser only talks to `/api/catalog`. Without a key, the tabs show setup steps and everything else still works.
 
 TMDB requires credit: the footer shows the notice. Download TMDB's official logo from their site and save it unchanged as `client/public/tmdb-logo.svg` to show it there.
+
+## Lolo, the movie picker
+
+Lolo learns someone's taste with a two-minute quiz (genres, then three rounds of posters) and recommends movies, getting better with every ♥ and ✕ on a pick. The taste profile is saved on that person's device only.
+
+- **Quick picks** work with just the TMDB key.
+- **Chatting with Lolo** ("something funny, not too long") uses Claude. Create an API key at platform.claude.com → Settings → API keys, then add `ANTHROPIC_API_KEY` in Render → Environment. Lolo uses `claude-haiku-5-5` (change with `LOLO_MODEL`). Each person is limited to 30 questions per 10 minutes, so the bill stays tiny.

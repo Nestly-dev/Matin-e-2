@@ -295,3 +295,23 @@ code { font-family: ui-monospace, monospace; background: var(--ink-3); padding: 
 .sound-toggle { margin-left: 10px; align-self: center; width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line); background: transparent; color: var(--cream); cursor: pointer; display: grid; place-items: center; }
 .sound-toggle:hover { border-color: var(--muted); }
 .sound-toggle.off { color: var(--muted); }
+/* ---------- Floating mini chat (picture-in-picture window) ---------- */
+.pip-body { margin: 0; background: var(--ink-2); color: var(--cream); font-family: var(--sans); overflow: hidden; }
+.mini { position: relative; height: 100vh; display: flex; flex-direction: column; }
+.mini-top { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--ink); }
+.mini-top .logo { font-size: 1rem; }
+.mini-status { font-size: .75rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.mini-top .avatars { margin-left: auto; }
+.mini-top .avatar { width: 26px; height: 26px; font-size: .75rem; }
+.mini .mini-chat { flex: 1; min-height: 0; border-left: 0; display: flex; flex-direction: column; }
+.mini .mini-chat .chat-head { padding: 10px 12px 6px; }
+.mini .mini-chat .chat-head h3 { font-size: 1rem; }
+.mini .mini-chat .chat-list { padding: 4px 12px 10px; }
+.mini .mini-chat .chat-form { padding: 8px 10px; }
+.mini .mini-chat .msg-reply-btn { opacity: .6; } /* no hover hunting in a small window */
+.mini-bottom { display: flex; align-items: center; gap: 6px; padding: 8px 10px 10px; border-top: 1px solid var(--line); background: var(--ink); }
+.mini-bottom .reactions { margin-left: auto; padding: 2px; }
+.mini-bottom .emoji-btn { width: 32px; height: 32px; font-size: 1.05rem; }
+.mini .floaters { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.via-relay { color: var(--muted); }
+.popout { margin-left: 6px; }
