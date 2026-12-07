@@ -207,3 +207,12 @@
 .share-help { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 6px; }
 .seg.small { width: auto; }
 .seg.small button { padding: 6px 12px; font-size: .82rem; }
+
+/* ---------- Stremio in movie sync ---------- */
+.stremio-help { max-width: 520px; text-align: left; font-size: .88rem; color: var(--muted); margin-top: 8px; }
+.stremio-help summary { cursor: pointer; color: var(--cream); font-weight: 600; text-align: center; list-style: none; }
+.stremio-help summary::-webkit-details-marker { display: none; }
+.stremio-help summary::after { content: " ▾"; color: var(--brass); }
+.stremio-help[open] summary::after { content: " ▴"; }
+.stremio-help ol { margin: 10px 0 0; padding-left: 20px; line-height: 1.5; display: grid; gap: 4px; }
+.stremio-help code { font-size: .8rem; background: var(--ink-3); padding: 1px 5px; border-radius: 5px; }

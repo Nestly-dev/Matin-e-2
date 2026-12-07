@@ -21,6 +21,28 @@ const fmt = (t) => {
 
 const isLocalLink = (url) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?\//i.test(url || "");
 
+// ---------- Stremio ----------
+// The Stremio app runs a small server on each computer (port 11470) that delivers the movie.
+// A Stremio stream link points at YOUR computer's server, so for your partner we swap in theirs:
+// same address after the port, served by their own Stremio.
+const STREMIO = "http://127.0.0.1:11470";
+const isStremioLink = (url) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]):11470\//i.test(url || "");
+const forMyStremio = (url) => url.replace(/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]):11470/i, STREMIO);
+
+// Is the Stremio app running on this computer? (Chrome may ask once for permission to
+// "connect to devices on your local network": that's this check, say Allow.)
+async function stremioRunning() {
+  try {
+    await fetch(`${STREMIO}/settings`, { mode: "no-cors", cache: "no-store", targetAddressSpace: "loopback", signal: AbortSignal.timeout(4000) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const CANT_PLAY_STREAM = "Chrome can't play this stream's format (often MKV/HEVC). In Stremio, pick a different stream: ones marked MP4, x264 or WEB-DL usually work. Or switch to Screen share.";
+const NO_SOUND_STREAM = "No sound? This stream's audio (often AC3/DTS) doesn't play in Chrome. Pick another stream in Stremio (AAC audio), or use Screen share.";
+
 // .srt subtitles -> .vtt (the format browsers understand): mostly "," -> "." in the timestamps.
 function srtToVtt(text) {
   const body = text.replace(/\r/g, "").replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
@@ -56,12 +78,20 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
     setLocal({ name: file.name, src: URL.createObjectURL(file), isFile: true });
   };
 
-  const loadLink = (url) => {
-    const u = (url || "").trim();
+  const [stremio, setStremio] = useState(null); // null = not checked, true/false = running?
+  const loadLink = async (url, name) => {
+    let u = (url || "").trim();
     if (!/^https?:\/\//i.test(u)) return setLoadError("That doesn't look like a video link (it should start with http).");
     setLoadError("");
-    const name = decodeURIComponent(u.split(/[?#]/)[0].split("/").filter(Boolean).pop() || "Video link");
-    setLocal({ name, src: u, isFile: false, url: u });
+    if (isStremioLink(u)) {
+      u = forMyStremio(u);
+      const ok = await stremioRunning();
+      setStremio(ok);
+      if (!ok) return setLoadError("Stremio isn't running on this computer. Open the Stremio app (it can stay minimised), then try again. If Chrome asked to connect to devices on your network, choose Allow.");
+    }
+    const fallback = decodeURIComponent(u.split(/[?#]/)[0].split("/").filter(Boolean).pop() || "Video link");
+    const pretty = /^\d+$/.test(fallback) || /^[a-f0-9]{32,}$/i.test(fallback) ? "Stremio movie" : fallback;
+    setLocal({ name: name || pretty, src: u, isFile: false, url: u, stremio: isStremioLink(u) });
   };
 
   // When the room's movie is cleared ("New movie"), drop my copy too.
@@ -157,8 +187,21 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
   const onError = () => {
     setLoadError(local?.isFile
       ? "Your browser can't play this file. MP4 files work best; some MKV files have sound or video the browser can't decode. Screen share still works for those."
+      : local?.stremio ? CANT_PLAY_STREAM
       : "That link didn't load. It must point straight at a video file or stream, not a web page.");
   };
+
+  // A stream can have picture but audio Chrome can't decode: notice that and say what to do.
+  useEffect(() => {
+    if (!local || local.isFile === undefined) return;
+    const t = setInterval(() => {
+      const v = videoRef.current;
+      if (!v || v.paused || v.currentTime < 6 || typeof v.webkitAudioDecodedByteCount !== "number") return;
+      if (v.webkitAudioDecodedByteCount === 0 && !v.muted) setLoadError(local.stremio || !local.isFile ? NO_SOUND_STREAM : "No sound? This file's audio format doesn't play in Chrome. Screen share still works for it.");
+      clearInterval(t);
+    }, 2000);
+    return () => clearInterval(t);
+  }, [local]);
 
   // If MY player stalls for more than 1.5s, pause everyone until I've caught up.
   const onWaiting = () => {
@@ -279,7 +322,7 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
           </h2>
           <p>
             {source
-              ? `Load your own copy and you'll jump straight to where ${sourceOwner || "they"} are${source.duration ? ` (${fmt(source.duration)} long)` : ""}.`
+              ? `Load your own copy and you'll jump straight to where ${sourceOwner ? `${sourceOwner} is` : "they are"}${source.duration ? ` (${fmt(source.duration)} long)` : ""}.`
               : pick
                 ? `Load your copy of ${pick.title}. Everyone plays their own copy in full quality, and Matinée keeps you at the same moment.`
                 : "Everyone plays their own copy, so it's full HD no matter how slow the internet is. Matinée just keeps you together."}
@@ -290,17 +333,37 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
               <input type="file" accept="video/*,.mkv,.mp4,.webm,.mov,.m4v" hidden onChange={(e) => loadFile(e.target.files?.[0])} />
             </label>
             <form className="link-form" onSubmit={(e) => { e.preventDefault(); loadLink(linkDraft); }}>
-              <input value={linkDraft} onChange={(e) => setLinkDraft(e.target.value)} placeholder="…or paste a direct video link" />
+              <input value={linkDraft} onChange={(e) => setLinkDraft(e.target.value)} placeholder="…or paste a video or Stremio link" />
               <button className="btn btn-ghost" type="submit">Load</button>
             </form>
-            {source?.url && (
-              isLocalLink(source.url) ? (
-                <p className="hint">{sourceOwner}'s link only works on their computer (it comes from their own Stremio app). Paste the link from <b>your</b> Stremio instead.</p>
+            {source?.url && source.byId !== clientId && (
+              isStremioLink(source.url) ? (
+                <button className="btn btn-primary stremio-btn" onClick={() => loadLink(source.url, source.name)}>
+                  Play it from my Stremio
+                </button>
+              ) : isLocalLink(source.url) ? (
+                <p className="hint">{sourceOwner}'s link only works on their computer. Load your own copy instead.</p>
               ) : (
-                <button className="btn btn-ghost" onClick={() => loadLink(source.url)}>Use {sourceOwner}'s link</button>
+                <button className="btn btn-ghost" onClick={() => loadLink(source.url, source.name)}>Use {sourceOwner}'s link</button>
               )
             )}
           </div>
+          {source?.url && isStremioLink(source.url) && source.byId !== clientId && (
+            <p className="hint small">{sourceOwner} is playing it from Stremio. Open the Stremio app on your computer too, then tap the button: you'll each stream your own copy in full quality.</p>
+          )}
+          {!source && (
+            <details className="stremio-help">
+              <summary>Watching with Stremio?</summary>
+              <ol>
+                <li>You both open the Stremio app (it can stay minimised).</li>
+                <li>One of you starts the movie in Stremio, copies the stream link (Stremio links start with <code>http://127.0.0.1:11470/</code>) and pastes it above.</li>
+                <li>The other taps <b>Play it from my Stremio</b>. Each of you streams your own copy, and Matinée keeps you together.</li>
+                <li>If Chrome asks to connect to devices on your network, choose Allow.</li>
+                <li>Some streams won't play in a browser (MKV/HEVC, or AC3/DTS sound). Matinée will tell you; pick an MP4 / x264 / WEB-DL stream instead.</li>
+              </ol>
+            </details>
+          )}
+          {stremio === false && <p className="hint small">Stremio not found on this computer.</p>}
           {loadError && <p className="error-text">{loadError}</p>}
         </div>
       )}
