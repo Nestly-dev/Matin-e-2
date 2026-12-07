@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { API } from "./socket.js";
+import { pushKey } from "./account.js";
 
 // Talks to OUR server's /api/catalog (which talks to TMDB with the secret key).
 // Results are kept in memory so switching tabs back and forth is instant.
@@ -47,14 +48,15 @@ export function useCatalog(path) {
 }
 
 // ---------- Things remembered on this device ----------
-const read = (key, fallback) => {
+export const read = (key, fallback) => {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
 };
-const write = (key, value) => {
+export const write = (key, value) => {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage blocked: fine */ }
   window.dispatchEvent(new Event(`matinee:${key}`));
+  pushKey(key, value); // signed in? also save it to your account
 };
-const useStored = (key, fallback) => {
+export const useStored = (key, fallback) => {
   const [value, setValue] = useState(() => read(key, fallback));
   useEffect(() => {
     const sync = () => setValue(read(key, fallback));
@@ -109,9 +111,9 @@ export async function createRoom(pick) {
   return (await res.json()).roomId;
 }
 
-// ---------- Lolo: her movie taste, kept on this device ----------
+// ---------- Lolo: her movie taste (on her account when signed in, else this device) ----------
 const TASTE_KEY = "matinee-lolo-taste";
-const EMPTY_TASTE = { lovedGenres: [], avoidGenres: [], likes: [], dislikes: [], notes: [], passed: [] };
+const EMPTY_TASTE = { lovedGenres: [], avoidGenres: [], likes: [], dislikes: [], notes: [], passed: [], watched: [] };
 const slim = (m) => ({ id: m.id, title: m.title, year: m.year, genres: m.genres || [], poster: m.poster || null });
 
 export function useLoloTaste() {
@@ -134,6 +136,16 @@ export function useLoloTaste() {
     undislike: (id) => update((t) => ({ ...t, dislikes: without(t.dislikes, id) })),
     addNotes: (notes) => update((t) => ({ ...t, notes: [...t.notes, ...notes.filter((n) => !t.notes.includes(n))].slice(-15) })),
     removeNote: (n) => update((t) => ({ ...t, notes: t.notes.filter((x) => x !== n) })),
+    // Watched together in Matinée; later she says how it was.
+    watched: (m) => update((t) => ({ ...t, watched: [...without(t.watched, m.id), { ...slim(m), verdict: null, at: Date.now() }].slice(-40) })),
+    rate: (id, verdict) => update((t) => {
+      const m = t.watched.find((x) => x.id === id);
+      if (!m) return t;
+      const next = { ...t, watched: t.watched.map((x) => (x.id === id ? { ...x, verdict } : x)) };
+      if (verdict === "loved") return { ...next, likes: [...without(t.likes, id), slim(m)].slice(-60), dislikes: without(t.dislikes, id) };
+      if (verdict === "no") return { ...next, dislikes: [...without(t.dislikes, id), slim(m)].slice(-40), likes: without(t.likes, id) };
+      return next;
+    }),
     reset: () => write(TASTE_KEY, EMPTY_TASTE),
   };
 }
@@ -143,6 +155,7 @@ export const tasteForServer = (t) => ({
   ...t,
   likes: t.likes.map(({ poster, ...m }) => m),
   dislikes: t.dislikes.map(({ poster, ...m }) => m),
+  watched: (t.watched || []).map(({ poster, at, ...m }) => m),
 });
 
 export async function loloPost(path, body) {

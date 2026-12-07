@@ -85,3 +85,58 @@ Lolo learns someone's taste with a two-minute quiz (genres, then three rounds of
 
 - **Quick picks** work with just the TMDB key.
 - **Chatting with Lolo** ("something funny, not too long") uses Claude. Create an API key at platform.claude.com → Settings → API keys, then add `ANTHROPIC_API_KEY` in Render → Environment. Lolo uses `claude-haiku-5-5` (change with `LOLO_MODEL`). Each person is limited to 30 questions per 10 minutes, so the bill stays tiny.
+
+## Accounts and saved data
+
+Sign in from the top-right corner. Signed in, Lolo's taste, your chats with her, My list and
+recent rooms are saved to your account, so they survive server restarts and follow you to any
+device. Room chat is saved too, so it's still there when you come back to a room.
+
+Where it's saved:
+
+- **With `DATABASE_URL` set** (recommended): in Postgres. A free database from
+  [neon.tech](https://neon.tech) works well. Create a project, copy its connection string
+  (starts with `postgresql://`), and paste it into Render → Environment as `DATABASE_URL`.
+  Tables are created automatically on startup.
+- **Without it**: in `data/matinee.json`. Fine on your laptop, but Render's free plan wipes
+  that file on every deploy and restart.
+
+Other settings (Render → Environment):
+
+- `SESSION_SECRET`: any long random text; keeps people signed in across deploys (the Blueprint generates one).
+- `SIGNUP_CODE`: optional. If set, new accounts need this word, so only the people you tell can sign up.
+
+Passwords are stored as salted scrypt hashes, never as plain text.
+
+## Lolo: new on streaming, and asking her things
+
+Lolo leans towards big, new, well-rated movies (this year and last, high ratings with lots of
+votes), and knows what's on Netflix, Prime Video, Disney+, Apple TV+ and Max in your country.
+Set `WATCH_REGION` (two letters, e.g. `US`, `GB`, `ZA`) for your country; it defaults to
+`TMDB_REGION`, then `US`. Streaming availability comes from JustWatch via TMDB.
+
+You can also just ask her things: "is it scary?", "how long is it?", "who's in it?". When your
+request is vague she may ask one quick question with tap-able answers. After you watch a pick
+together, she asks how it was and learns from your answer.
+
+## Camera bubbles
+
+Tap **Camera** in a room and your face appears in a round bubble over the movie for everyone.
+Drag the bubbles anywhere; the ⤢ button changes their size. The video is small (240p, about
+0.25 Mbps), so it doesn't take bandwidth from the movie.
+
+## Games
+
+Tap **🎲 Games** in a room (or open the Games tab). Two-player games run on the server so both
+screens always agree:
+
+- **Connect Four** and **Tic-tac-toe**, with a running score.
+- **Question cards**: Would you rather, This or that, Who's more likely to…, Deep talk, Movie
+  talk. You both answer; answers are revealed together.
+- **Draw & guess**: one draws a secret word, the other guesses; take turns.
+
+**Poucouuu and the Master Wolf** is single-player and lives at `/poucouuu/index.html`. To update
+it, replace `client/public/poucouuu/index.html` with the game's file and push. Its saves are kept
+in the browser, per website address.
+
+To add questions or draw words, edit `server/decks.js`.

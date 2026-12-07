@@ -16,6 +16,9 @@ const { Server } = require("socket.io");
 const { catalogRouter, isTmdbImage } = require("./catalog");
 const { getIceServers, hasRelay } = require("./ice");
 const { loloRouter } = require("./lolo");
+const { store } = require("./store");
+const { authRouter } = require("./auth");
+const games = require("./games");
 
 const PORT = process.env.PORT || 4000;
 // How long someone can be disconnected before we treat them as gone.
@@ -67,10 +70,42 @@ function cleanSource(src) {
 function getRoom(roomId) {
   let room = rooms.get(roomId);
   if (!room) {
-    room = { members: new Map(), sharerId: null, mode: "share", sync: freshSync(), pick: null, chat: [] };
+    room = { members: new Map(), sharerId: null, mode: "share", sync: freshSync(), pick: null, chat: [], game: null };
     rooms.set(roomId, room);
   }
   return room;
+}
+
+// ---------- Saving rooms (so chat and tonight's pick survive a restart) ----------
+const saveTimers = new Map();
+function persistRoom(roomId) {
+  clearTimeout(saveTimers.get(roomId));
+  saveTimers.set(roomId, setTimeout(() => {
+    saveTimers.delete(roomId);
+    const room = rooms.get(roomId);
+    if (!room) return;
+    store.saveRoom(roomId, { pick: room.pick, chat: room.chat, mode: room.mode, savedAt: Date.now() })
+      .catch((e) => console.warn("Couldn't save room", roomId, e.message));
+  }, 1000)); // at most one save per second per room
+}
+
+// After a restart the room isn't in memory: bring back its chat and pick from storage.
+async function hydrateRoom(roomId) {
+  if (rooms.has(roomId)) return;
+  const saved = await store.getRoom(roomId).catch(() => null);
+  if (!saved || rooms.has(roomId)) return;
+  const room = getRoom(roomId);
+  room.pick = saved.pick || null;
+  room.chat = Array.isArray(saved.chat) ? saved.chat.slice(-100) : [];
+  room.mode = saved.mode === "sync" ? "sync" : "share";
+}
+
+const GAME_NAMES = { connect4: "Connect Four", tictactoe: "Tic-tac-toe", questions: "Question cards", draw: "Draw & guess" };
+// Each person gets their own view of the game (e.g. only the drawer sees the secret word).
+function emitGame(roomId) {
+  const room = rooms.get(roomId);
+  if (!room) return;
+  for (const [id, m] of room.members) if (m.socketId) io.to(m.socketId).emit("game-state", games.viewFor(room.game, id));
 }
 
 function roomSnapshot(roomId) {
@@ -82,7 +117,7 @@ function roomSnapshot(roomId) {
     mode: room.mode,
     sync: room.sync,
     pick: room.pick,
-    members: [...room.members].map(([id, m]) => ({ id, name: m.name, color: m.color, online: !!m.socketId, mic: !!m.mic })),
+    members: [...room.members].map(([id, m]) => ({ id, name: m.name, color: m.color, online: !!m.socketId, mic: !!m.mic, cam: !!m.cam })),
   };
 }
 
@@ -134,8 +169,12 @@ app.post("/api/rooms", (req, res) => {
   room.pick = cleanPick(req.body?.pick);
   // Rooms opened for a specific movie start in Movie sync, the full-quality mode.
   if (room.pick) room.mode = "sync";
+  persistRoom(id);
   res.json({ roomId: id });
 });
+
+// Accounts and each person's saved data — see auth.js
+app.use("/api/auth", authRouter);
 
 // Movie listings (trending, new releases, search…) — see catalog.js
 app.use("/api/catalog", catalogRouter);
@@ -167,8 +206,9 @@ io.on("connection", (socket) => {
 
   const me = () => rooms.get(currentRoom)?.members.get(myId);
 
-  socket.on("join-room", ({ roomId, name, clientId, mic }, ack) => {
+  socket.on("join-room", async ({ roomId, name, clientId, mic }, ack) => {
     if (typeof roomId !== "string" || !roomId) return ack?.({ error: "Bad room link." });
+    await hydrateRoom(roomId); // a room from before a restart comes back with its chat
     const id = typeof clientId === "string" && clientId.length <= 64 ? clientId : socket.id;
     const room = getRoom(roomId); // links still work after a server restart
     const cleanName = String(name || "Guest").slice(0, 24);
@@ -190,10 +230,11 @@ io.on("connection", (socket) => {
       }
       existing.name = cleanName;
       existing.mic = !!mic; // after a page refresh the mic is off again
+      existing.cam = false;
     } else {
       if (room.members.size >= 8) return ack?.({ error: "Room is full (8 people max)." });
       const color = COLORS[room.members.size % COLORS.length];
-      room.members.set(id, { name: cleanName, color, socketId: socket.id, leaveTimer: null, mic: !!mic });
+      room.members.set(id, { name: cleanName, color, socketId: socket.id, leaveTimer: null, mic: !!mic, cam: false });
     }
 
     socket.join(roomId);
@@ -201,7 +242,7 @@ io.on("connection", (socket) => {
     myId = id;
 
     // Recent chat comes along, so late joiners (and refreshes) see the conversation so far.
-    ack?.({ ok: true, self: id, rejoined: !!existing, state: roomSnapshot(roomId), history: room.chat });
+    ack?.({ ok: true, self: id, rejoined: !!existing, state: roomSnapshot(roomId), history: room.chat, game: games.viewFor(room.game, id) });
     socket.to(roomId).emit("room-state", roomSnapshot(roomId));
     if (!existing) socket.to(roomId).emit("system", { text: `${cleanName} joined the room` });
   });
@@ -254,6 +295,47 @@ io.on("connection", (socket) => {
   });
 
   // Mic on/off, so everyone's avatar can show it.
+  // ----- Camera bubbles: same idea as voice, separate lines -----
+  socket.on("cam-signal", ({ to, data }) => {
+    const target = rooms.get(currentRoom)?.members.get(to);
+    if (!target?.socketId || !myId || to === myId) return;
+    io.to(target.socketId).emit("cam-signal", { from: myId, data });
+  });
+  socket.on("cam-state", ({ cam }) => {
+    const m = me();
+    if (!m || m.cam === !!cam) return;
+    m.cam = !!cam;
+    io.to(currentRoom).emit("room-state", roomSnapshot(currentRoom));
+  });
+
+  // ----- Mini games -----
+  socket.on("game-start", ({ kind, deck } = {}, ack) => {
+    const room = rooms.get(currentRoom);
+    const m = me();
+    if (!room || !m || !games.GAMES.includes(kind)) return ack?.({ error: "Unknown game." });
+    const players = games.pickPlayers(room, myId);
+    if (!players) return ack?.({ error: "Games need two people. Send the invite link first!" });
+    room.game = games.start(kind, players, { deck });
+    emitGame(currentRoom);
+    io.to(currentRoom).emit("system", { text: `${m.name} started ${GAME_NAMES[kind]}` });
+    ack?.({ ok: true });
+  });
+  socket.on("game-act", (action) => {
+    const room = rooms.get(currentRoom);
+    if (room?.game && games.act(room.game, myId, action)) emitGame(currentRoom);
+  });
+  socket.on("game-stroke", (stroke) => {
+    const room = rooms.get(currentRoom);
+    const clean = room?.game && games.stroke(room.game, myId, stroke);
+    if (clean) socket.to(currentRoom).emit("game-stroke", clean);
+  });
+  socket.on("game-end", () => {
+    const room = rooms.get(currentRoom);
+    if (!room?.game) return;
+    room.game = null;
+    emitGame(currentRoom);
+  });
+
   socket.on("voice-state", ({ mic }) => {
     const m = me();
     if (!m || m.mic === !!mic) return;
@@ -347,6 +429,7 @@ io.on("connection", (socket) => {
     };
     room.chat.push(msg);
     if (room.chat.length > 100) room.chat.shift(); // keep only the most recent 100
+    persistRoom(currentRoom);
     io.to(currentRoom).emit("chat", msg);
   });
 
@@ -384,4 +467,9 @@ app.get(/^\/(?!api|socket\.io).*/, (req, res) => {
   });
 });
 
-server.listen(PORT, () => console.log(`🎬 Matinée server running on http://localhost:${PORT}`));
+// Set up storage first, then start. If the database can't be reached, the app still runs
+// (rooms work) and says so in the log; accounts come back once the database does.
+store.init()
+  .then(() => console.log(`💾 Saving data in: ${store.kind === "postgres" ? "Postgres (DATABASE_URL)" : "a local file (set DATABASE_URL to keep data on Render)"}`))
+  .catch((e) => console.error("⚠️  Storage isn't working:", e.message))
+  .finally(() => server.listen(PORT, () => console.log(`🎬 Matinée server running on http://localhost:${PORT}`)));

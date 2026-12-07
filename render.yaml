@@ -23,3 +23,16 @@ services:
       # Lolo's chat (Claude API key from platform.claude.com → Settings → API keys).
       - key: ANTHROPIC_API_KEY
         sync: false
+      # Accounts and saved data (chats, Lolo's taste). A free Postgres from neon.tech keeps them
+      # for good; without it they're saved to a file that Render wipes on every deploy.
+      - key: DATABASE_URL
+        sync: false
+      # Any long random text. Keeps people signed in across deploys.
+      - key: SESSION_SECRET
+        generateValue: true
+      # Optional: a word new people must type to make an account (so only you two can sign up).
+      - key: SIGNUP_CODE
+        sync: false
+      # Optional: your country for "where to watch" on Netflix etc. (two letters, e.g. US, GB, ZA).
+      - key: WATCH_REGION
+        sync: false

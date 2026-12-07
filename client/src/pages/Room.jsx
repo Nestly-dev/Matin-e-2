@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { socket, clientId } from "../socket.js";
 import { useScreenShare, QUALITY } from "../useScreenShare.js";
 import { useVoice } from "../useVoice.js";
+import { useCamera } from "../useCamera.js";
+import VideoBubbles from "../components/VideoBubbles.jsx";
+import { GameBoard, GamePicker } from "../components/Games.jsx";
 import SyncStage, { syncSnapshot } from "../SyncStage.jsx";
 import { rememberRoom } from "../catalog.js";
 import { playChime } from "../sound.js";
@@ -58,6 +61,10 @@ export default function Room() {
   const [sync, setSync] = useState(null);
   const [pick, setPick] = useState(null); // "tonight's pick" if the room was opened from a movie
   const lastSync = useRef(null); // last known movie-sync state, to restore after a server restart
+  const [params, setParams] = useSearchParams();
+  const [game, setGame] = useState(null); // the mini game on in this room, if any
+  const [gamePicker, setGamePicker] = useState(() => params.has("games"));
+  const [gameHidden, setGameHidden] = useState(false);
 
   const { isSharer, localStream, remoteStream, connState, hasAudio, quality, setQuality, stats, startShare, stopShare, reconnect, reconcile } =
     useScreenShare({ selfId, sharerId });
@@ -67,6 +74,7 @@ export default function Room() {
   const voice = useVoice({ selfId, members });
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
+  const cam = useCamera({ selfId, members });
 
   // ----- Join the room once we have a name -----
   useEffect(() => {
@@ -84,6 +92,7 @@ export default function Room() {
         setMode(res.state.mode);
         setSync(res.state.sync);
         setPick(res.state.pick || null);
+        setGame(res.game || null);
         // Recent chat from the server, merged with what we already have (no duplicates).
         if (res.history?.length) {
           setMessages((prev) => {
@@ -150,6 +159,11 @@ export default function Room() {
       setTimeout(() => setFloaters((f) => f.filter((x) => x.id !== id)), 2600);
     };
 
+    const onGame = (g) => {
+      setGame(g);
+      if (g) setGameHidden(false);
+    };
+    socket.on("game-state", onGame);
     socket.on("room-state", onState);
     socket.on("chat", onChat);
     socket.on("system", onSystem);
@@ -159,6 +173,7 @@ export default function Room() {
       socket.off("disconnect", onDisconnect);
       socket.off("replaced", onReplaced);
       socket.off("room-state", onState);
+      socket.off("game-state", onGame);
       socket.off("sync-event", onSyncEvent);
       socket.off("chat", onChat);
       socket.off("system", onSystem);
@@ -226,6 +241,10 @@ export default function Room() {
     const res = await voice.toggleMic();
     if (res?.firstTime) flash("Mic on. Tip: wear headphones so the movie doesn't echo back to them.");
   };
+  useEffect(() => {
+    if (cam.camError) flash(cam.camError);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cam.camError]);
   useEffect(() => {
     if (voice.micError) flash(voice.micError);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -305,6 +324,9 @@ export default function Room() {
           </span>
         )}
         {offline && <span className="reconnecting">Reconnecting…</span>}
+        {game && gameHidden && (
+          <button className="btn btn-ghost btn-sm game-back" onClick={() => setGameHidden(false)}>🎲 Back to the game</button>
+        )}
         {voice.needsUnlock && (
           <button className="btn btn-ghost btn-sm unlock" onClick={voice.unlock}>🔊 Tap to hear voices</button>
         )}
@@ -317,6 +339,7 @@ export default function Room() {
               {m.name[0]?.toUpperCase()}
               {m.id === sharerId && <i className="avatar-live" />}
               {m.mic && <i className="avatar-mic" aria-hidden="true">🎙</i>}
+              {m.cam && <i className="avatar-cam" aria-hidden="true">📷</i>}
             </span>
           ))}
         </div>
@@ -327,6 +350,7 @@ export default function Room() {
       </header>
 
       <main className="stage-wrap">
+        <div className="stage-area">
         {mode === "sync" ? (
           <SyncStage sync={sync} duck={voice.othersSpeaking} floaters={floaters} flash={flash} members={members} pick={pick} />
         ) : (
@@ -349,12 +373,31 @@ export default function Room() {
         />
         )}
 
+        <VideoBubbles members={members} selfId={selfId} localStream={cam.localStream} streams={cam.streams} speaking={voice.speaking} />
+
+        {game && !gameHidden && (
+          <GameBoard game={game} selfId={selfId} members={members} onMinimize={() => setGameHidden(true)} />
+        )}
+        {!game && gamePicker && (
+          <GamePicker alone={members.filter((m) => m.online !== false).length < 2} flash={flash}
+            onClose={() => { setGamePicker(false); if (params.has("games")) setParams({}, { replace: true }); }} />
+        )}
+        </div>
+
         <div className="controls">
           <button className={`btn mic-btn ${voice.micOn ? "on" : ""}`} onClick={onMic}
             aria-pressed={voice.micOn} title={voice.micOn ? "Mute your mic" : "Talk to the room"}>
             <MicIcon off={!voice.micOn} />
             {voice.micOn ? (voice.speaking[selfId] ? "Talking…" : "Mic on") : "Mic off"}
           </button>
+          <button className={`btn mic-btn ${cam.camOn ? "on" : ""}`} onClick={cam.toggleCam}
+            aria-pressed={cam.camOn} title={cam.camOn ? "Turn your camera off" : "Show your face in a bubble"}>
+            <CamIcon off={!cam.camOn} />
+            {cam.camOn ? "Camera on" : "Camera"}
+          </button>
+          <button className={`btn btn-ghost games-btn ${game ? "on" : ""}`}
+            onClick={() => (game ? setGameHidden((h) => !h) : setGamePicker(true))}
+            title="Mini games for the two of you">🎲 {game ? (gameHidden ? "Show game" : "Hide game") : "Games"}</button>
           <div className="mode-switch" role="radiogroup" aria-label="How to watch">
             <button role="radio" aria-checked={mode === "share"} className={mode === "share" ? "active" : ""}
               onClick={() => switchMode("share")} title="Share any tab: YouTube, websites, anything">Screen share</button>
@@ -437,6 +480,17 @@ function PopOutIcon() {
       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <rect x="3" y="5" width="14" height="14" rx="2" />
       <path d="M13 3h8v8M21 3l-9 9" />
+    </svg>
+  );
+}
+
+function CamIcon({ off }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2" y="6" width="14" height="12" rx="2" />
+      <path d="M16 10l6-3v10l-6-3" />
+      {off && <path d="M3 3l18 18" />}
     </svg>
   );
 }

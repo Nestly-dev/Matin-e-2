@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { API } from "../socket.js";
 import { Link } from "react-router-dom";
 import { loloPost, tasteForServer, useCatalog, useLoloTaste, useMyList } from "../catalog.js";
 import { LoloMark } from "./LoloTab.jsx";
@@ -26,6 +27,7 @@ export default function HomeTab() {
       <div className="rows">
         <LoloRow />
         {list.length > 0 && <Row title="My list" items={list} />}
+        <StreamingRow />
         <Row title="Trending this week" path="/list/trending-movies" />
         <Row title="New in cinemas" path="/list/now-playing" />
         <Row title="Coming soon" path="/list/upcoming" />
@@ -61,4 +63,19 @@ function LoloRow() {
   }
   if (!items?.length) return null;
   return <Row title="Lolo picked these for you" items={items} note={<Link to="/lolo" className="row-link">Ask Lolo for more</Link>} />;
+}
+
+// Recent, well-rated movies you can stream now on Netflix, Prime Video, Disney+ and co.
+let cachedStreaming = null;
+function StreamingRow() {
+  const [items, setItems] = useState(cachedStreaming);
+  useEffect(() => {
+    if (cachedStreaming) return;
+    fetch(`${API}/api/lolo/streaming`).then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d?.results?.length) { cachedStreaming = d.results; setItems(d.results); } })
+      .catch(() => {});
+  }, []);
+  if (!items?.length) return null;
+  return <Row title="New on Netflix & more" items={items}
+    note={<span className="row-note-small">Streaming info from <a href="https://www.justwatch.com" target="_blank" rel="noreferrer">JustWatch</a></span>} />;
 }

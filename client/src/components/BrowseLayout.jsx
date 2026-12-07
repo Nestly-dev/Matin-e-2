@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import DetailSheet from "./DetailSheet.jsx";
+import { useAccount } from "../account.js";
 
 // The frame around every browse tab: top bar (tabs + search), the page, and the credits footer.
 export default function BrowseLayout() {
@@ -9,6 +10,7 @@ export default function BrowseLayout() {
   const [params] = useSearchParams();
   const [query, setQuery] = useState(() => (location.pathname === "/search" ? params.get("q") || "" : ""));
   const [scrolled, setScrolled] = useState(false);
+  const { user, loaded } = useAccount();
 
   // Solid top bar once you scroll past the hero.
   useEffect(() => {
@@ -37,6 +39,7 @@ export default function BrowseLayout() {
           <NavLink to="/tv">TV shows</NavLink>
           <NavLink to="/lolo" className="nav-lolo">Lolo</NavLink>
           <NavLink to="/together">Watch together</NavLink>
+          <NavLink to="/games">Games</NavLink>
         </nav>
         <form className="search" role="search" onSubmit={submit}>
           <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -44,6 +47,13 @@ export default function BrowseLayout() {
           </svg>
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search" aria-label="Search movies and shows" />
         </form>
+        {loaded && (user ? (
+          <Link to="/account" className="me" title={`Signed in as ${user.displayName}`} aria-label="Your account">
+            <span className="avatar" aria-hidden="true">{user.displayName.slice(0, 1).toUpperCase()}</span>
+          </Link>
+        ) : (
+          <Link to="/account" className="btn btn-ghost btn-sm signin">Sign in</Link>
+        ))}
       </header>
 
       <main className="browse-main">

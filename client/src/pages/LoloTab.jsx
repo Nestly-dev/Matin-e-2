@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { API } from "../socket.js";
-import { createRoom, loloPost, tasteForServer, useCatalog, useLoloTaste } from "../catalog.js";
+import { createRoom, loloPost, tasteForServer, useCatalog, useLoloTaste, useStored, write } from "../catalog.js";
+import { useAccount } from "../account.js";
 import { useOpenDetails } from "../components/Rows.jsx";
 import SetupNotice from "../components/SetupNotice.jsx";
 
@@ -145,6 +146,8 @@ function TasteQuiz({ lolo, onDone, onCancel }) {
         <p className="hint">Finding movies for you…</p>
       ) : error ? (
         <p className="hint">{error} <button className="btn btn-ghost btn-sm" onClick={() => loadRound(step, lolo.taste.likes.map((m) => m.id))}>Try again</button></p>
+      ) : movies.length === 0 ? (
+        <p className="hint">That's everything I wanted to ask. Tap {step >= ROUNDS ? "Done" : "Next"} to keep going.</p>
       ) : (
         <div className="quiz-grid">
           {movies.map((m) => (
@@ -178,23 +181,27 @@ const IDEAS = [
   { label: "What should I watch tonight?", mood: "tonight" },
   { label: "Something trending", mood: "trending" },
   { label: "Make me laugh", mood: "laugh" },
+  { label: "New on Netflix & more", mood: "streaming" },
   { label: "What's new in cinemas?", mood: "new" },
   { label: "Surprise me", mood: "surprise" },
 ];
 
 function LoloChat({ lolo, ai, firstAsk, onAsked, onRetakeQuiz }) {
-  const name = (() => { try { return localStorage.getItem("matinee-name") || ""; } catch { return ""; } })();
-  const [messages, setMessages] = useState(() => {
-    try { return JSON.parse(sessionStorage.getItem(CHAT_KEY)) || []; } catch { return []; }
-  });
+  const { user } = useAccount();
+  const name = user?.displayName || (() => { try { return localStorage.getItem("matinee-name") || ""; } catch { return ""; } })();
+  // The conversation is saved (to her account when signed in), so Lolo picks up where you left off.
+  const messages = useStored(CHAT_KEY, []);
+  const setMessages = (fn) => {
+    const cur = (() => { try { return JSON.parse(localStorage.getItem(CHAT_KEY)) || []; } catch { return []; } })();
+    write(CHAT_KEY, (typeof fn === "function" ? fn(cur) : fn).slice(-40));
+  };
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const endRef = useRef(null);
 
   useEffect(() => {
-    try { sessionStorage.setItem(CHAT_KEY, JSON.stringify(messages.slice(-30))); } catch { /* fine */ }
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages]);
+  }, [messages.length, busy]);
 
   // Quick picks without the AI (also the fallback when the AI isn't set up).
   const quick = async (mood, label) => {
@@ -227,9 +234,9 @@ function LoloChat({ lolo, ai, firstAsk, onAsked, onRetakeQuiz }) {
         role: m.role,
         text: m.picks?.length ? `${m.text}\n(Showed: ${m.picks.map((p) => `${p.title} (${p.year || "?"})`).join(", ")})` : m.text,
       }));
-      const res = await loloPost("/chat", { messages: history, taste: tasteForServer(lolo.taste) });
+      const res = await loloPost("/chat", { messages: history, taste: tasteForServer(lolo.taste), name });
       if (res.notes?.length) lolo.addNotes(res.notes);
-      setMessages((m) => [...m, { role: "lolo", text: res.text, picks: res.picks, notes: res.notes }]);
+      setMessages((m) => [...m, { role: "lolo", text: res.text, picks: res.picks, notes: res.notes, ask: res.ask, followUps: res.followUps }]);
     } catch (e) {
       if (e.code === "ai_not_configured") return quick("tonight", t);
       setMessages((m) => [...m, { role: "lolo", text: e.message, error: true }]);
@@ -249,6 +256,10 @@ function LoloChat({ lolo, ai, firstAsk, onAsked, onRetakeQuiz }) {
 
   const lastLiked = lolo.taste.likes[lolo.taste.likes.length - 1];
   const ideas = ai && lastLiked ? [...IDEAS.slice(0, 2), { label: `Something like ${lastLiked.title}` }, ...IDEAS.slice(2)] : IDEAS;
+  const last = messages[messages.length - 1];
+  // A movie you watched together a while ago that she hasn't rated yet.
+  const toRate = [...(lolo.taste.watched || [])].reverse().find((m) => !m.verdict && Date.now() - (m.at || 0) > 45 * 60 * 1000);
+  const clear = () => setMessages([]);
 
   return (
     <div className="lolo-layout">
@@ -257,14 +268,25 @@ function LoloChat({ lolo, ai, firstAsk, onAsked, onRetakeQuiz }) {
           <LoloMark size={44} />
           <div>
             <h1>Lolo</h1>
-            <p>Your movie-picking friend. {ai ? "Ask for anything: a mood, a genre, something like a movie you love." : "Tap an idea and Lolo picks from your taste."}</p>
+            <p>Your movie-picking friend. {ai ? "Ask for anything: a mood, a genre, “is it scary?”, “what's new on Netflix?”" : "Tap an idea and Lolo picks from your taste."}</p>
           </div>
+          {messages.length > 0 && <button className="btn btn-ghost btn-sm lolo-clear" onClick={clear} title="Start a fresh conversation">New chat</button>}
         </div>
 
         <div className="lolo-thread">
           <div className="lolo-msg lolo">
             <p>Hey{name ? ` ${name}` : ""}! Tell me what you're in the mood for, or tap an idea below.</p>
           </div>
+          {toRate && (
+            <div className="lolo-msg lolo rate-card">
+              <p>How was <b>{toRate.title}</b>? It helps me pick better next time.</p>
+              <div className="choice-row">
+                <button className="choice" onClick={() => lolo.rate(toRate.id, "loved")}>😍 Loved it</button>
+                <button className="choice" onClick={() => lolo.rate(toRate.id, "ok")}>🙂 It was ok</button>
+                <button className="choice" onClick={() => lolo.rate(toRate.id, "no")}>😕 Not for me</button>
+              </div>
+            </div>
+          )}
           {messages.map((m, i) => (
             <div key={i} className={`lolo-msg ${m.role}${m.error ? " error" : ""}`}>
               {m.text && <p>{m.text}</p>}
@@ -274,9 +296,16 @@ function LoloChat({ lolo, ai, firstAsk, onAsked, onRetakeQuiz }) {
                   {m.picks.map((p) => <PickCard key={p.id} pick={p} lolo={lolo} />)}
                 </div>
               )}
+              {m === last && m.role === "lolo" && (m.ask?.length > 0 || m.followUps?.length > 0) && (
+                <div className={m.ask?.length ? "choice-row" : "followups"}>
+                  {(m.ask?.length ? m.ask : m.followUps).map((o) => (
+                    <button key={o} className={m.ask?.length ? "choice" : "idea small"} onClick={() => ask(o)} disabled={busy}>{o}</button>
+                  ))}
+                </div>
+              )}
             </div>
           ))}
-          {busy && <div className="lolo-msg lolo typing" aria-live="polite"><p>Lolo is looking…</p></div>}
+          {busy && <div className="lolo-msg lolo typing" aria-live="polite" aria-label="Lolo is thinking"><span className="dots"><i /><i /><i /></span></div>}
           <div ref={endRef} />
         </div>
 
@@ -311,7 +340,7 @@ function PickCard({ pick, lolo }) {
 
   const watchTogether = async () => {
     setBusy(true);
-    lolo.love(pick); // choosing to watch it tells Lolo she's into it
+    lolo.watched(pick); // Lolo will ask later how it was
     try {
       navigate(`/room/${await createRoom(pick)}`);
     } catch {
@@ -331,6 +360,11 @@ function PickCard({ pick, lolo }) {
           {pick.year ? <span>{pick.year}</span> : null}
         </p>
         {pick.why && <p className="pick-why">{pick.why}</p>}
+        {pick.where?.stream?.length > 0 ? (
+          <p className="pick-where">On {pick.where.stream.join(", ")}</p>
+        ) : pick.where?.rent?.length > 0 ? (
+          <p className="pick-where muted">Rent on {pick.where.rent.slice(0, 2).join(", ")}</p>
+        ) : null}
         <div className="pick-actions">
           <button className="btn btn-primary btn-sm" onClick={watchTogether} disabled={busy}>{busy ? "Opening…" : "Watch together"}</button>
           <button className={`icon-toggle small ${loved ? "on" : ""}`} onClick={() => (loved ? lolo.unlike(pick.id) : lolo.love(pick))}
@@ -341,6 +375,13 @@ function PickCard({ pick, lolo }) {
       </div>
     </article>
   );
+}
+
+function SavedWhere() {
+  const { user } = useAccount();
+  return user
+    ? <p className="hint small">Saved to {user.displayName}'s account, on every device. Every ♥ and ✕ teaches Lolo a little more.</p>
+    : <p className="hint small">Saved on this device only. <Link to="/account">Sign in</Link> so Lolo remembers you everywhere.</p>;
 }
 
 function TasteSummary({ lolo, onRetakeQuiz }) {
@@ -384,7 +425,17 @@ function TasteSummary({ lolo, onRetakeQuiz }) {
           </ul>
         </>
       )}
-      <p className="hint small">Saved on this device only. Every ♥ and ✕ on a pick teaches Lolo a little more.</p>
+      {taste.watched?.length > 0 && (
+        <>
+          <h3>Watched together ({taste.watched.length})</h3>
+          <ul className="taste-notes">
+            {[...taste.watched].reverse().slice(0, 6).map((m) => (
+              <li key={m.id}>{m.title} <span className="hint small">{m.verdict === "loved" ? "😍" : m.verdict === "ok" ? "🙂" : m.verdict === "no" ? "😕" : "not rated yet"}</span></li>
+            ))}
+          </ul>
+        </>
+      )}
+      <SavedWhere />
       <div className="taste-actions">
         <button className="btn btn-ghost btn-sm" onClick={onRetakeQuiz}>Retake the quiz</button>
         {confirm ? (

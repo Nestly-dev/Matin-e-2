@@ -6,13 +6,15 @@
 //   3. /api/lolo/chat   – talk to Lolo ("what should I watch tonight?"). Claude reads her taste,
 //                         looks up real movies from TMDB with tools, and recommends a few.
 //
-// Her taste profile lives on her own device and is sent with each request; nothing about her
-// is stored here.
+// Her taste profile is sent with each request (it's saved on her account when she's signed in,
+// otherwise on her device).
 //
 // Setup (Render → Environment):
 //   ANTHROPIC_API_KEY = your Claude API key (console.anthropic.com). Without it, the chat is
 //                       off but the quiz and quick picks still work.
 //   LOLO_MODEL        = optional, defaults to claude-haiku-5-5 (fast and very cheap).
+//   WATCH_REGION      = optional two-letter country for "where to watch" (Netflix etc.).
+//                       Defaults to TMDB_REGION, then US. Streaming data is from JustWatch via TMDB.
 
 const express = require("express");
 const { tmdb, cached, genres, shapeList, catalogConfigured, REGION, MINUTE } = require("./catalog");
@@ -20,6 +22,7 @@ const { tmdb, cached, genres, shapeList, catalogConfigured, REGION, MINUTE } = r
 const AI_KEY = process.env.ANTHROPIC_API_KEY || "";
 const AI_BASE = process.env.ANTHROPIC_BASE_URL || "https://api.anthropic.com";
 const MODEL = process.env.LOLO_MODEL || "claude-haiku-5-5";
+const WATCH_REGION = (process.env.WATCH_REGION || REGION || "US").toUpperCase();
 
 const router = express.Router();
 router.use(express.json({ limit: "64kb" }));
@@ -42,6 +45,34 @@ function cleanTaste(t = {}) {
     dislikes: movieList(t.dislikes, 40),
     notes: (Array.isArray(t.notes) ? t.notes : []).slice(0, 15).map((n) => str(n, 160)).filter(Boolean),
     passed: idList(t.passed, 80),
+    // Movies she watched in Matinée, and how she found them ("loved" | "ok" | "no" | null).
+    watched: (Array.isArray(t.watched) ? t.watched : []).slice(-40)
+      .map((m) => ({ ...movieList([m], 1)[0], verdict: ["loved", "ok", "no"].includes(m?.verdict) ? m.verdict : null }))
+      .filter((m) => m.id),
+  };
+}
+
+// ---------- What her taste adds up to ----------
+// Turns everything she's told us into a short summary: favourite genres by weight, favourite
+// decades, and how picky she is about ratings. Lolo reads this instead of raw lists.
+function profile(taste) {
+  const weight = new Map();
+  const bump = (names, w) => names.forEach((g) => weight.set(g, (weight.get(g) || 0) + w));
+  taste.lovedGenres.forEach((g) => bump([g.name], 3));
+  taste.avoidGenres.forEach((g) => bump([g.name], -4));
+  taste.likes.forEach((m) => bump(m.genres, 1));
+  taste.dislikes.forEach((m) => bump(m.genres, -1));
+  taste.watched.forEach((m) => bump(m.genres, m.verdict === "loved" ? 2 : m.verdict === "no" ? -2 : 0));
+  const ranked = [...weight.entries()].sort((a, b) => b[1] - a[1]);
+  const decades = new Map();
+  [...taste.likes, ...taste.watched.filter((m) => m.verdict === "loved")].forEach((m) => {
+    if (m.year) { const d = `${Math.floor(m.year / 10) * 10}s`; decades.set(d, (decades.get(d) || 0) + 1); }
+  });
+  return {
+    favourite: ranked.filter(([, w]) => w > 0).slice(0, 5).map(([g]) => g),
+    least: ranked.filter(([, w]) => w < 0).slice(-4).map(([g]) => g),
+    decades: [...decades.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([d]) => d),
+    weight,
   };
 }
 
@@ -55,6 +86,62 @@ async function list(path, params = {}, ttl = 30) {
 
 const discover = (params) => list("/discover/movie", { sort_by: "popularity.desc", "vote_count.gte": 300, ...params });
 const recommendationsFor = (id) => list(`/movie/${id}/recommendations`, {}, 6 * 60).catch(() => []);
+
+// ---------- Streaming: what's new on Netflix & co, and where to watch a movie ----------
+// TMDB gets this from JustWatch. Provider ids are TMDB's.
+const SERVICES = {
+  netflix: { id: 8, name: "Netflix" },
+  prime: { id: 9, name: "Prime Video" },
+  disney: { id: 337, name: "Disney+" },
+  apple: { id: 350, name: "Apple TV+" },
+  max: { id: 1899, name: "Max" },
+  hulu: { id: 15, name: "Hulu" },
+  paramount: { id: 531, name: "Paramount+" },
+};
+const daysAgo = (n) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
+
+// Recent, well-rated movies you can stream on a subscription (default: the big services).
+function newOnStreaming({ services = [], genreIds = [], months = 12 } = {}) {
+  const ids = (services.length ? services : ["netflix", "prime", "disney", "apple", "max"])
+    .map((k) => SERVICES[String(k).toLowerCase().replace(/[^a-z]/g, "")]?.id).filter(Boolean);
+  return list("/discover/movie", {
+    sort_by: "popularity.desc",
+    watch_region: WATCH_REGION,
+    with_watch_providers: (ids.length ? ids : [8, 9, 337, 350, 1899]).join("|"),
+    with_watch_monetization_types: "flatrate",
+    "primary_release_date.gte": daysAgo(Math.min(Math.max(months, 2), 36) * 30),
+    "vote_count.gte": 80,
+    "vote_average.gte": 6.2,
+    ...(genreIds.length ? { with_genres: genreIds.join("|") } : {}),
+  }, 60);
+}
+
+async function whereToWatch(id) {
+  const data = await cached(`providers:${id}`, 12 * 60 * MINUTE, () => tmdb(`/movie/${id}/watch/providers`)).catch(() => null);
+  const r = data?.results?.[WATCH_REGION];
+  if (!r) return null;
+  const names = (xs) => (xs || []).sort((a, b) => (a.display_priority ?? 99) - (b.display_priority ?? 99)).slice(0, 3).map((p) => p.provider_name);
+  const out = { stream: names(r.flatrate), rent: names(r.rent || r.buy), link: typeof r.link === "string" ? r.link : null };
+  return out.stream.length || out.rent.length ? out : null;
+}
+
+async function movieDetails(id) {
+  const d = await cached(`details:${id}`, 12 * 60 * MINUTE, () => tmdb(`/movie/${id}`, { append_to_response: "credits" }));
+  return {
+    movie_id: d.id, title: d.title, year: Number((d.release_date || "").slice(0, 4)) || null,
+    runtime_minutes: d.runtime || null, rating: d.vote_average ? Number(d.vote_average.toFixed(1)) : null, votes: d.vote_count,
+    genres: (d.genres || []).map((g) => g.name), tagline: d.tagline || undefined, overview: d.overview?.slice(0, 400),
+    director: (d.credits?.crew || []).filter((c) => c.job === "Director").map((c) => c.name).join(", ") || undefined,
+    cast: (d.credits?.cast || []).slice(0, 5).map((c) => c.name),
+    age_rating_hint: d.adult ? "adult" : undefined,
+  };
+}
+
+// Add "where to watch" to the cards she sees.
+const withProviders = (picks) => Promise.all(picks.map(async (p) => {
+  const where = await whereToWatch(p.id);
+  return where ? { ...p, where } : p;
+}));
 
 // ---------- 1. Taste quiz ----------
 // Round 1: well-known movies from the genres she loves (or all-time favourites).
@@ -95,12 +182,14 @@ router.get("/quiz", async (req, res) => {
 });
 
 // ---------- 2. Quick picks (no AI) ----------
-const MOODS = ["tonight", "trending", "laugh", "new", "surprise"];
+const MOODS = ["tonight", "trending", "laugh", "new", "streaming", "surprise"];
+const THIS_YEAR = new Date().getFullYear();
 
 async function quickPicks(taste, mood, count = 6) {
   const loved = new Set(taste.lovedGenres.map((g) => g.name));
   const avoid = new Set(taste.avoidGenres.map((g) => g.name));
-  const skip = new Set([...taste.likes.map((m) => m.id), ...taste.dislikes.map((m) => m.id), ...taste.passed]);
+  const skip = new Set([...taste.likes.map((m) => m.id), ...taste.dislikes.map((m) => m.id), ...taste.passed, ...taste.watched.map((m) => m.id)]);
+  const { weight } = profile(taste);
   const candidates = new Map(); // id -> { item, score, why }
   const add = (items, bonus, why) => items.forEach((item) => {
     if (skip.has(item.id) || !item.poster) return;
@@ -111,8 +200,9 @@ async function quickPicks(taste, mood, count = 6) {
   });
 
   const recentLikes = taste.likes.slice(-3).reverse();
-  const [trending, nowPlaying, ...recs] = await Promise.all([
+  const [trending, streaming, nowPlaying, ...recs] = await Promise.all([
     list("/trending/movie/week"),
+    newOnStreaming().catch(() => []),
     mood === "new" ? list("/movie/now_playing", REGION ? { region: REGION } : {}) : Promise.resolve([]),
     ...recentLikes.map((m) => recommendationsFor(m.id)),
   ]);
@@ -124,6 +214,7 @@ async function quickPicks(taste, mood, count = 6) {
 
   add(trending, mood === "trending" ? 3 : 1, "Trending this week");
   add(nowPlaying, 3, "New in cinemas");
+  add(streaming, mood === "streaming" ? 5 : 1.5, "New to stream");
   recs.forEach((r, i) => add(r, 3, `Because you loved ${recentLikes[i].title}`));
   genrePools.forEach((p) => add(p, 1));
 
@@ -132,6 +223,9 @@ async function quickPicks(taste, mood, count = 6) {
     const love = g.filter((x) => loved.has(x));
     const bad = g.filter((x) => avoid.has(x));
     let score = c.score + (c.item.rating || 6) / 2 + love.length * 2 - bad.length * 4;
+    score += g.reduce((sum, x) => sum + Math.max(-3, Math.min(3, (weight.get(x) || 0) / 2)), 0);
+    // Big new movies first: this year and last year get a boost, older classics still show up.
+    if (mood !== "surprise" && c.item.year) score += c.item.year >= THIS_YEAR - 1 ? 2.5 : c.item.year >= THIS_YEAR - 3 ? 1 : 0;
     if (mood === "laugh") score += g.includes("Comedy") ? 4 : -2;
     if (mood === "surprise") score += Math.random() * 4;
     const why = [...c.why];
@@ -145,7 +239,7 @@ router.post("/picks", async (req, res) => {
   if (!catalogConfigured()) return res.status(503).json({ error: "not_configured" });
   const mood = MOODS.includes(req.body?.mood) ? req.body.mood : "tonight";
   try {
-    res.json({ results: await quickPicks(cleanTaste(req.body?.taste), mood) });
+    res.json({ results: await withProviders(await quickPicks(cleanTaste(req.body?.taste), mood)) });
   } catch (e) {
     console.warn("lolo picks:", e.message);
     res.status(502).json({ error: "upstream", message: "Couldn't load picks right now." });
@@ -158,6 +252,18 @@ const TOOLS = [
     input_schema: { type: "object", properties: { window: { type: "string", enum: ["day", "week"] } } } },
   { name: "now_in_cinemas", description: "Movies currently in cinemas.", input_schema: { type: "object", properties: {} } },
   { name: "upcoming_movies", description: "Movies coming out soon.", input_schema: { type: "object", properties: {} } },
+  { name: "new_on_streaming", description: "Recent, well-rated movies you can watch now on streaming subscriptions (Netflix, Prime Video, Disney+, Apple TV+, Max...). Best source for 'what's new on Netflix' or a big recent movie to watch at home tonight.",
+    input_schema: { type: "object", properties: {
+      services: { type: "array", items: { type: "string", enum: Object.keys(SERVICES) }, description: "Leave empty for all the big ones." },
+      genres: { type: "array", items: { type: "string" } },
+      months: { type: "integer", description: "How recent, in months (default 12)." } } } },
+  { name: "where_to_watch", description: "Which streaming services have a movie right now (and where to rent it).",
+    input_schema: { type: "object", properties: { movie_id: { type: "integer" } }, required: ["movie_id"] } },
+  { name: "movie_details", description: "Runtime, director, cast, tagline and rating of one movie. Use it to answer her questions about a movie.",
+    input_schema: { type: "object", properties: { movie_id: { type: "integer" } }, required: ["movie_id"] } },
+  { name: "ask_her", description: "Ask her ONE quick question with 2-4 tap-able answers, when knowing the answer would really change your picks (e.g. mood, how long, with whom). Ends your turn. Don't use it twice in a row.",
+    input_schema: { type: "object", properties: {
+      question: { type: "string" }, options: { type: "array", minItems: 2, maxItems: 4, items: { type: "string" } } }, required: ["question", "options"] } },
   { name: "search_movies", description: "Find movies by title or keywords.",
     input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } },
   { name: "discover_movies", description: "Browse well-liked movies by genre and era.",
@@ -174,7 +280,9 @@ const TOOLS = [
       message: { type: "string", description: "What you say to her alongside the cards (1-3 short sentences)." },
       picks: { type: "array", maxItems: 5, items: { type: "object", properties: {
         movie_id: { type: "integer" }, why: { type: "string", description: "One short, personal reason (max ~15 words)." } },
-        required: ["movie_id", "why"] } } }, required: ["message", "picks"] } },
+        required: ["movie_id", "why"] } },
+      follow_ups: { type: "array", maxItems: 3, items: { type: "string" }, description: "2-3 short things she might say next, in her voice, e.g. 'Something shorter', 'More like the second one'." } },
+      required: ["message", "picks"] } },
 ];
 
 async function genreIds(names = []) {
@@ -191,6 +299,7 @@ async function runTool(name, input = {}) {
     case "trending_movies": return list(`/trending/movie/${input.window === "day" ? "day" : "week"}`);
     case "now_in_cinemas": return list("/movie/now_playing", REGION ? { region: REGION } : {});
     case "upcoming_movies": return list("/movie/upcoming", REGION ? { region: REGION } : {});
+    case "new_on_streaming": return newOnStreaming({ services: input.services || [], genreIds: await genreIds(input.genres), months: Number(input.months) || 12 });
     case "search_movies": return list("/search/movie", { query: str(input.query, 100), include_adult: "false" }, 10);
     case "similar_movies": return recommendationsFor(Number(input.movie_id));
     case "discover_movies": {
@@ -208,24 +317,29 @@ async function runTool(name, input = {}) {
 
 // What Claude sees from a tool: short and to the point.
 const forModel = (items) => items.slice(0, 15).map((m) => ({
-  movie_id: m.id, title: m.title, year: m.year, rating: m.rating, genres: m.genres,
+  movie_id: m.id, title: m.title, year: m.year, rating: m.rating, votes: m.votes, genres: m.genres,
   overview: m.overview?.slice(0, 160),
 }));
 
-function systemPrompt(taste) {
+function systemPrompt(taste, name) {
+  const p = profile(taste);
   const titles = (ms) => ms.map((m) => `${m.title}${m.year ? ` (${m.year})` : ""}`).join("; ") || "none yet";
-  return `You are Lolo, the movie-picking friend inside Matinée, a watch-together app. You help one person decide what movie to watch, usually with their partner or friends.
+  return `You are Lolo, the movie-picking friend inside Matinée, a watch-together app. You help ${name ? `${name}` : "one person"} decide what movie to watch, usually with their partner or friends.
 
 Today is ${new Date().toISOString().slice(0, 10)}.
 
 How you work:
 - Movies only (not TV). If she asks about something unrelated, answer in one friendly line and steer back to movies.
 - Always look movies up with your tools before recommending; never rely on memory for what's trending or new.
+- Lean towards big, new, well-loved movies: released this year or last, with a high rating backed by lots of votes (e.g. 7+ with thousands of votes). new_on_streaming, trending_movies and now_in_cinemas are your first stops. Mix in at most one older gem, unless she asks for classics.
+- Mention where she can stream a pick when you know it (the cards show this automatically too).
+- She can also just ask you things ("is it scary?", "how long is it?", "who's in it?"): use movie_details and answer like a friend, no cards needed unless she wants options.
 - Recommend only movies that appeared in your tool results in this conversation, by their movie_id.
 - Finish with the recommend tool: usually 3 picks (at most 5), each with a short reason that ties to her taste ("You loved Past Lives, this has the same quiet ache").
 - If she tells you something lasting about her taste, save it with remember_taste.
 - Skip movies she already loved, disliked or passed on, unless she asks for them.
-- Be warm, playful and brief: 1-3 short sentences. No spoilers. If her request is unclear, make a good guess rather than asking lots of questions.
+- Be warm, playful and brief: 1-3 short sentences. No spoilers.
+- If her request is vague and a quick answer would change everything (mood, time, who's watching), ask with ask_her. Otherwise make a good guess.
 
 What you know about her taste (from a quiz and her reactions to past picks):
 - Genres she loves: ${taste.lovedGenres.map((g) => g.name).join(", ") || "not set"}
@@ -233,7 +347,10 @@ What you know about her taste (from a quiz and her reactions to past picks):
 - Movies she loved: ${titles(taste.likes.slice(-25))}
 - Not for her: ${titles(taste.dislikes.slice(-15))}
 - Things she told you: ${taste.notes.join(" / ") || "nothing yet"}
-- Already passed on (movie_ids): ${taste.passed.slice(-40).join(", ") || "none"}`;
+- Already passed on (movie_ids): ${taste.passed.slice(-40).join(", ") || "none"}
+- Watched together in Matinée: ${taste.watched.slice(-15).map((m) => `${m.title}${m.verdict ? ` (${m.verdict === "no" ? "didn't like it" : m.verdict === "ok" ? "it was ok" : "loved it"})` : ""}`).join("; ") || "nothing yet"}
+- Summary: favourite genres ${p.favourite.join(", ") || "unknown"}; least favourite ${p.least.join(", ") || "none"}; favourite eras ${p.decades.join(", ") || "any"}.
+- Her streaming region: ${WATCH_REGION}.`;
 }
 
 async function claude(body) {
@@ -274,7 +391,19 @@ function tooMany(ip) {
   return hits.length > 30;
 }
 
-router.get("/status", (req, res) => res.json({ ai: !!AI_KEY, catalog: catalogConfigured() }));
+router.get("/status", (req, res) => res.json({ ai: !!AI_KEY, catalog: catalogConfigured(), region: WATCH_REGION }));
+
+// "New on Netflix & more", for the Home page row.
+router.get("/streaming", async (req, res) => {
+  if (!catalogConfigured()) return res.status(503).json({ error: "not_configured" });
+  try {
+    const items = (await newOnStreaming()).filter((m) => m.poster).slice(0, 20);
+    res.json({ region: WATCH_REGION, results: await withProviders(items.slice(0, 20)) });
+  } catch (e) {
+    console.warn("lolo streaming:", e.message);
+    res.status(502).json({ error: "upstream", message: "Couldn't load streaming releases." });
+  }
+});
 
 router.post("/chat", async (req, res) => {
   if (!catalogConfigured()) return res.status(503).json({ error: "not_configured", message: "Lolo needs the TMDB key to look up movies." });
@@ -289,10 +418,12 @@ router.post("/chat", async (req, res) => {
   const seen = new Map(); // movie_id -> movie, everything the tools returned
   const notes = [];
   let final = null;
+  let question = null;
   let text = "";
   try {
-    for (let turn = 0; turn < 6 && !final; turn++) {
-      const reply = await claude({ model: MODEL, max_tokens: 4000, system: systemPrompt(taste), tools: TOOLS, messages });
+    const name = str(req.body?.name, 24).trim();
+    for (let turn = 0; turn < 7 && !final && !question; turn++) {
+      const reply = await claude({ model: MODEL, max_tokens: 4000, system: systemPrompt(taste, name), tools: TOOLS, messages });
       const uses = reply.content.filter((b) => b.type === "tool_use");
       text = reply.content.filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
       if (!uses.length) break; // Lolo answered in words (e.g. a quick question back)
@@ -305,6 +436,15 @@ router.post("/chat", async (req, res) => {
           if (use.name === "recommend") {
             final = use.input;
             content = "Shown to her.";
+          } else if (use.name === "ask_her") {
+            const options = (Array.isArray(use.input?.options) ? use.input.options : []).map((o) => str(o, 60).trim()).filter(Boolean).slice(0, 4);
+            question = { text: str(use.input?.question, 200), options };
+            content = "Asked. Wait for her answer.";
+          } else if (use.name === "movie_details") {
+            content = JSON.stringify(await movieDetails(Number(use.input?.movie_id)));
+          } else if (use.name === "where_to_watch") {
+            const where = await whereToWatch(Number(use.input?.movie_id));
+            content = JSON.stringify(where ? { region: WATCH_REGION, stream: where.stream, rent: where.rent } : { region: WATCH_REGION, note: "No streaming info for this region." });
           } else if (use.name === "remember_taste") {
             const note = str(use.input?.note, 160).trim();
             if (note) notes.push(note);
@@ -329,14 +469,18 @@ router.post("/chat", async (req, res) => {
   }
 
   // Only real movies Lolo actually looked up become cards.
-  const picks = (final?.picks || [])
+  const picks = await withProviders((final?.picks || [])
     .map((p) => (seen.has(Number(p.movie_id)) ? { ...seen.get(Number(p.movie_id)), why: str(p.why, 160) } : null))
     .filter(Boolean)
-    .slice(0, 5);
+    .slice(0, 5));
+  const followUps = (Array.isArray(final?.follow_ups) ? final.follow_ups : []).map((f) => str(f, 60).trim()).filter(Boolean).slice(0, 3);
   res.json({
-    text: str(final?.message, 600) || text || (picks.length ? "" : "Hmm, I couldn't land on anything. Try asking another way?"),
+    text: (question ? [text, question.text].filter(Boolean).join("\n\n") : str(final?.message, 600) || text)
+      || (picks.length ? "" : "Hmm, I couldn't land on anything. Try asking another way?"),
     picks,
     notes,
+    ask: question?.options.length ? question.options : undefined,
+    followUps,
   });
 });
 
