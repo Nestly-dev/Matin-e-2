@@ -67,11 +67,11 @@ export default function AccountPage() {
 
         <form className="account-form" onSubmit={submit}>
           <label className="afield">Username
-            <input value={form.username} onChange={set("username")} autoComplete="username" autoCapitalize="none" required placeholder="e.g. acher" />
+            <input value={form.username} onChange={set("username")} autoComplete="username" autoCapitalize="none" required placeholder="e.g. poucouuu" />
           </label>
           {mode === "signup" && (
             <label className="afield">Your name (what others see)
-              <input value={form.displayName} onChange={set("displayName")} maxLength={24} required placeholder="e.g. Acher" />
+              <input value={form.displayName} onChange={set("displayName")} maxLength={24} required placeholder="e.g. Poucouuu" />
             </label>
           )}
           <label className="afield">Password
