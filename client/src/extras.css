@@ -202,3 +202,8 @@
   .stage-area:has(.game-layer) { min-height: 82vh; }
   .stage-area:has(.game-layer) > .stage, .stage-area:has(.game-layer) > .sync-stage { min-height: 82vh; }
 }
+
+/* ---------- Share help: tab vs Stremio app ---------- */
+.share-help { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 6px; }
+.seg.small { width: auto; }
+.seg.small button { padding: 6px 12px; font-size: .82rem; }

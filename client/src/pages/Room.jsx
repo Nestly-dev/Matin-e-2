@@ -228,10 +228,14 @@ export default function Room() {
     }
   };
 
-  const onShare = async () => {
+  const onShare = async (source) => {
     try {
-      const { hasAudio } = await startShare();
-      if (!hasAudio) flash("No sound captured. Stop, then share a Chrome tab with “Share tab audio” on.");
+      const { hasAudio, surface } = await startShare({ source: source === "app" ? "app" : "tab" });
+      if (!hasAudio) {
+        flash(surface === "browser"
+          ? "No sound captured. Stop, then share again with “Also share tab audio” on."
+          : "No sound captured. Stop, share again and turn on “Also share system audio”. Don't see it? Update Chrome, or use Stremio Web in a tab.");
+      }
     } catch (e) {
       if (e?.name !== "NotAllowedError") flash(e.message || "Couldn't start sharing.");
     }
@@ -523,6 +527,7 @@ function StatsPill({ stats, isSharer }) {
 
 function Stage({ isSharer, localStream, remoteStream, connState, sharerName, someoneElseSharing, hasAudio,
   onShare, onReconnect, floaters, stats, joined, alone, onInvite, duck }) {
+  const [shareHelp, setShareHelp] = useState("tab"); // which how-to the empty stage shows
   const videoRef = useRef(null);
   const boxRef = useRef(null);
   const [needsTap, setNeedsTap] = useState(false);
@@ -596,17 +601,36 @@ function Stage({ isSharer, localStream, remoteStream, connState, sharerName, som
               <div className="stage-actions">
                 {alone && <button className="btn btn-ghost" onClick={onInvite}>Copy invite link</button>}
                 {canShare ? (
-                  <button className="btn btn-primary" onClick={onShare}>▶ Share a tab</button>
+                  <>
+                    <button className="btn btn-primary" onClick={() => { setShareHelp("tab"); onShare("tab"); }}>▶ Share a tab</button>
+                    <button className="btn btn-ghost" onClick={() => { setShareHelp("app"); onShare("app"); }}
+                      title="For the Stremio desktop app or any other app">Share an app</button>
+                  </>
                 ) : (
                   <p className="hint">You can watch from this device. Sharing needs Chrome or Edge on a computer.</p>
                 )}
               </div>
               {canShare && (
-                <ol className="tips">
-                  <li>Pick the <b>Chrome Tab</b> option, not “Entire screen”.</li>
-                  <li>Choose your movie tab.</li>
-                  <li>Make sure <b>Share tab audio</b> is switched on.</li>
-                </ol>
+                <div className="share-help">
+                  <div className="seg small" role="tablist" aria-label="How to share">
+                    <button role="tab" aria-selected={shareHelp === "tab"} className={shareHelp === "tab" ? "on" : ""} onClick={() => setShareHelp("tab")}>A browser tab</button>
+                    <button role="tab" aria-selected={shareHelp === "app"} className={shareHelp === "app" ? "on" : ""} onClick={() => setShareHelp("app")}>The Stremio app</button>
+                  </div>
+                  {shareHelp === "tab" ? (
+                    <ol className="tips">
+                      <li>Tap <b>Share a tab</b> and pick the <b>Chrome Tab</b> option.</li>
+                      <li>Choose your movie tab (web.stremio.com, YouTube…).</li>
+                      <li>Make sure <b>Also share tab audio</b> is on.</li>
+                    </ol>
+                  ) : (
+                    <ol className="tips">
+                      <li>Open the movie in the Stremio app and pause it.</li>
+                      <li>Tap <b>Share an app</b>, pick <b>Window</b> → Stremio (or <b>Entire screen</b>).</li>
+                      <li>Turn on <b>Also share system audio</b>, then press play in Stremio.</li>
+                      <li>On voice chat? Wear headphones so nothing echoes.</li>
+                    </ol>
+                  )}
+                </div>
               )}
             </>
           )}

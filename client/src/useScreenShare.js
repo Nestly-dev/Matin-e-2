@@ -187,16 +187,30 @@ export function useScreenShare({ selfId, sharerId }) {
   }, []);
 
   // ----- Sharer: start / stop -----
-  const startShare = useCallback(async () => {
+  // source: "tab"  → a Chrome tab (Stremio Web, YouTube…): tab sound, always works.
+  //         "app"  → an app window or the whole screen (the Stremio desktop app): the computer's
+  //                  sound, which newer Chrome offers as "Also share system audio".
+  const startShare = useCallback(async ({ source = "tab" } = {}) => {
     if (!navigator.mediaDevices?.getDisplayMedia) {
       throw new Error("Screen sharing isn't supported in this browser. Use Chrome or Edge on a computer.");
     }
+    const supported = navigator.mediaDevices.getSupportedConstraints?.() || {};
     const stream = await navigator.mediaDevices.getDisplayMedia({
       // Ask for full HD; the tab is captured at its real on-screen size, up to this.
-      video: { frameRate: { ideal: 30, max: 30 }, width: { ideal: 1920, max: 1920 }, height: { ideal: 1080, max: 1080 } },
-      // Turn off voice-call processing: it ruins music and movie sound.
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      video: {
+        frameRate: { ideal: 30, max: 30 }, width: { ideal: 1920, max: 1920 }, height: { ideal: 1080, max: 1080 },
+        displaySurface: source === "app" ? "window" : "browser", // which pane the picker opens on
+      },
+      audio: {
+        // Turn off voice-call processing: it ruins music and movie sound.
+        echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+        // With computer sound, leave out Matinée's own sounds (your partner's voice, chat chimes),
+        // or they'd hear themselves back.
+        ...(supported.restrictOwnAudio ? { restrictOwnAudio: true } : {}),
+      },
       systemAudio: "include",
+      windowAudio: "system", // when a window is picked, offer the computer's sound (Chrome 141+)
+      monitorTypeSurfaces: "include",
       selfBrowserSurface: "exclude",
       surfaceSwitching: "include",
       preferCurrentTab: false,
@@ -218,7 +232,7 @@ export function useScreenShare({ selfId, sharerId }) {
     localRef.current = stream;
     setLocalStream(stream);
     setHasAudio(stream.getAudioTracks().length > 0);
-    return { hasAudio: stream.getAudioTracks().length > 0 };
+    return { hasAudio: stream.getAudioTracks().length > 0, surface: videoTrack?.getSettings?.().displaySurface || null };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
