@@ -140,3 +140,19 @@ it, replace `client/public/poucouuu/index.html` with the game's file and push. I
 in the browser, per website address.
 
 To add questions or draw words, edit `server/decks.js`.
+
+## YouTube together
+
+In **Movie sync**, paste a YouTube link (youtube.com/watch, youtu.be, Shorts, Live). Everyone else
+opens the same video automatically, each in YouTube's own embedded player, and play, pause and
+seeking happen for everyone. Some videos can't be played outside YouTube (their owner turned
+embedding off); Matinée tells you when that happens.
+
+## Sound
+
+- **Sound panel** (🔈 Sound in a room): the movie, everyone's voices, and each person separately,
+  0–200%. Above 100% is an amplifier, for quiet movies or a friend with a weak mic. Settings are
+  saved on your device and only change what *you* hear. (YouTube's player tops out at 100%.)
+- **Better movie sound when screen sharing**: stereo at up to 256 kbps (browsers default to
+  mono at about 32 kbps for calls), sent ahead of video when the connection is busy.
+- **Clearer voices**: 64 kbps with protection against small network drop-outs.

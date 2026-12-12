@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { socket, clientId } from "./socket.js";
+import { hifiOpus } from "./opus.js";
 import { loadIceServers, iceServersNow } from "./ice.js";
 
 /**
@@ -90,6 +91,17 @@ function scaleFor(sender, targetHeight) {
 }
 
 async function applyQuality(pc, q, targetHeight) {
+  // Movie sound: let it use up to 256 kbps and send it ahead of video when the line is busy
+  // (a glitchy picture is less annoying than broken sound).
+  const audio = pc.getSenders().find((s) => s.track?.kind === "audio");
+  if (audio) {
+    const p = audio.getParameters();
+    if (!p.encodings?.length) p.encodings = [{}];
+    p.encodings[0].maxBitrate = 256_000;
+    p.encodings[0].priority = "high";
+    p.encodings[0].networkPriority = "high";
+    audio.setParameters(p).catch(() => {});
+  }
   const sender = pc.getSenders().find((s) => s.track?.kind === "video");
   if (!sender) return;
   const params = sender.getParameters();
@@ -204,6 +216,7 @@ export function useScreenShare({ selfId, sharerId }) {
       audio: {
         // Turn off voice-call processing: it ruins music and movie sound.
         echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+        channelCount: { ideal: 2 }, sampleRate: { ideal: 48000 }, // stereo, full quality
         // With computer sound, leave out Matinée's own sounds (your partner's voice, chat chimes),
         // or they'd hear themselves back.
         ...(supported.restrictOwnAudio ? { restrictOwnAudio: true } : {}),
@@ -330,7 +343,8 @@ export function useScreenShare({ selfId, sharerId }) {
         const pc = peersRef.current.get(from);
         if (!pc) return;
         const q = qualityRef.current;
-        const boosted = { type: "answer", sdp: boostBitrateHints(data.sdp.sdp, Math.round(q.maxBitrate / 1000)) };
+        // Sharper picture, and stereo high-quality movie sound (256 kbps instead of ~32 kbps mono).
+        const boosted = { type: "answer", sdp: hifiOpus(boostBitrateHints(data.sdp.sdp, Math.round(q.maxBitrate / 1000)), { stereo: true, kbps: 256 }) };
         try {
           await pc.setRemoteDescription(boosted);
         } catch {

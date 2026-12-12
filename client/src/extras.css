@@ -216,3 +216,44 @@
 .stremio-help[open] summary::after { content: " ▴"; }
 .stremio-help ol { margin: 10px 0 0; padding-left: 20px; line-height: 1.5; display: grid; gap: 4px; }
 .stremio-help code { font-size: .8rem; background: var(--ink-3); padding: 1px 5px; border-radius: 5px; }
+
+/* ---------- Sound panel ---------- */
+.sound-wrap { position: relative; }
+.sound-btn { display: inline-flex; align-items: center; gap: 6px; }
+.sound-btn.on { border-color: var(--brass); color: #f0d9a6; }
+.sound-panel {
+  position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%); z-index: 20;
+  width: min(320px, 92vw); background: var(--ink-2); border: 1px solid var(--line); border-radius: 18px; padding: 16px;
+  box-shadow: 0 24px 60px -20px rgba(0,0,0,.9); display: flex; flex-direction: column; gap: 12px;
+}
+.sound-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.sound-head h3 { margin: 0; font-family: var(--serif); font-size: 1.15rem; }
+.sound-sub { margin: 4px 0 -4px; font-size: .75rem; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); }
+.level { display: flex; gap: 10px; align-items: center; }
+.level.dim { opacity: .65; }
+.level-mute {
+  flex: none; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: var(--ink-3);
+  display: grid; place-items: center; cursor: pointer; font-size: .95rem; color: var(--cream); padding: 0;
+}
+.level-mute.on { border-color: #e2483d; background: rgba(226,72,61,.15); }
+.level-dot { width: 24px; height: 24px; border-radius: 50%; background: var(--c, var(--brass)); color: var(--ink); font-weight: 700; font-size: .8rem; display: grid; place-items: center; }
+.level-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.level-top { display: flex; justify-content: space-between; font-size: .88rem; }
+.level-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.level-pct { color: var(--muted); font-variant-numeric: tabular-nums; }
+.level-pct.boost { color: var(--gold); font-weight: 700; }
+.level input[type=range] {
+  width: 100%; accent-color: var(--brass);
+  /* a faint mark at 100% so you can tell where the boost starts */
+  background: linear-gradient(90deg, transparent calc(50% - 1px), rgba(240,217,166,.5) calc(50% - 1px), rgba(240,217,166,.5) calc(50% + 1px), transparent calc(50% + 1px));
+}
+.sound-reset { align-self: flex-start; }
+@media (max-width: 720px) { .sound-panel { left: auto; right: -40px; transform: none; } }
+
+/* ---------- YouTube in movie sync ---------- */
+.yt-mount { position: absolute; inset: 0; display: none; }
+.yt-mount.on { display: block; }
+.yt-mount iframe { width: 100%; height: 100%; border: 0; display: block; }
+/* Clicks go to Matinée's play/pause (for everyone), not straight to YouTube's player. */
+.yt-shield { position: absolute; inset: 0; z-index: 1; cursor: pointer; }
+.sync-stage .stage-overlay, .sync-stage .player-bar { z-index: 2; }

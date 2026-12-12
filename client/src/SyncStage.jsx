@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { socket, serverNow, clientId } from "./socket.js";
+import { createYouTubePlayer, isYouTube, parseYouTube } from "./youtube.js";
+import { setLevels, useLevels, useMovieLevel } from "./sound-levels.js";
 
 /**
  * Movie sync: everyone plays their OWN copy of the movie (a file on their computer, or a link),
@@ -53,6 +55,9 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
   const videoRef = useRef(null);
   const boxRef = useRef(null);
   const hlsRef = useRef(null);
+  const ytRef = useRef(null); // the YouTube player, when the room is watching YouTube
+  const ytMountRef = useRef(null);
+  const titleRef = useRef(null);
   const syncRef = useRef(sync);
   syncRef.current = sync;
 
@@ -61,7 +66,7 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
   const [duration, setDuration] = useState(0);
   const [current, setCurrent] = useState(0);
   const [scrub, setScrub] = useState(null); // position while dragging the seek bar
-  const [volume, setVolume] = useState(1);
+  const levels = useLevels();
   const [needsTap, setNeedsTap] = useState(false);
   const [status, setStatus] = useState("idle"); // idle | synced | syncing | waiting | paused
   const [subsUrl, setSubsUrl] = useState(null);
@@ -70,6 +75,8 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
   const iPausedForBuffering = useRef(false);
 
   const source = sync?.source;
+  // The thing that plays: the <video>, or the YouTube player wrapped to look like one.
+  const player = () => (local?.youtube ? ytRef.current : videoRef.current);
 
   // ---------- Loading my copy ----------
   const loadFile = (file) => {
@@ -83,6 +90,11 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
     let u = (url || "").trim();
     if (!/^https?:\/\//i.test(u)) return setLoadError("That doesn't look like a video link (it should start with http).");
     setLoadError("");
+    const yt = parseYouTube(u);
+    if (yt) {
+      titleRef.current = name || null;
+      return setLocal({ name: name || "YouTube video", src: null, isFile: false, url: yt.url, youtube: yt });
+    }
     if (isStremioLink(u)) {
       u = forMyStremio(u);
       const ok = await stremioRunning();
@@ -93,6 +105,12 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
     const pretty = /^\d+$/.test(fallback) || /^[a-f0-9]{32,}$/i.test(fallback) ? "Stremio movie" : fallback;
     setLocal({ name: name || pretty, src: u, isFile: false, url: u, stremio: isStremioLink(u) });
   };
+
+  // The room is watching YouTube: nothing to choose, just open the same video.
+  useEffect(() => {
+    if (source?.url && !local && source.byId !== clientId && isYouTube(source.url)) loadLink(source.url, source.name);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source?.url]);
 
   // When the room's movie is cleared ("New movie"), drop my copy too.
   useEffect(() => {
@@ -110,6 +128,25 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
     let cancelled = false;
     hlsRef.current?.destroy();
     hlsRef.current = null;
+    if (local.youtube) {
+      v.removeAttribute("src");
+      createYouTubePlayer(ytMountRef.current, local.youtube, {
+        loadedmetadata: () => { if (!cancelled) onLoadedMetadataRef.current(); },
+        waiting: () => onWaitingRef.current(),
+        canplay: () => onCanPlayRef.current(),
+        timeupdate: () => setCurrent(ytRef.current?.currentTime || 0),
+        title: (t) => { titleRef.current = t; },
+        error: (msg) => setLoadError(msg),
+      }).then((p) => {
+        if (cancelled) return p.destroy();
+        ytRef.current = p;
+      }).catch((e) => { if (!cancelled && e?.message) setLoadError(e.message); });
+      return () => {
+        cancelled = true;
+        ytRef.current?.destroy();
+        ytRef.current = null;
+      };
+    }
     const isHls = /\.m3u8(\?|$)/i.test(local.src);
     if (isHls && !v.canPlayType("application/vnd.apple.mpegurl")) {
       import("hls.js").then(({ default: Hls }) => {
@@ -137,7 +174,7 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
   // Otherwise it's the 1-second check: small drift is fixed by playing 5% faster/slower,
   // which nobody notices; big drift (>1s) is fixed by jumping.
   const align = useCallback((hard) => {
-    const v = videoRef.current;
+    const v = player();
     const s = syncRef.current;
     if (!v || !local || !s?.source || v.readyState < 1) return;
     const target = Math.min(expectedPosition(s), (v.duration || Infinity) - 0.25);
@@ -150,11 +187,11 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
       setStatus(s.reason === "buffering" && s.byId !== clientId ? "waiting" : "paused");
       return;
     }
-    if (Math.abs(diff) > (hard ? 0.4 : 1)) {
+    if (Math.abs(diff) > (hard ? 0.4 : v.isYouTube ? 0.7 : 1)) {
       v.currentTime = target;
       v.playbackRate = 1;
       setStatus("syncing");
-    } else if (Math.abs(diff) > 0.15) {
+    } else if (Math.abs(diff) > 0.15 && !v.isYouTube) { // YouTube can't do tiny speed nudges
       v.playbackRate = diff > 0 ? 0.95 : 1.05;
       setStatus("syncing");
     } else {
@@ -172,12 +209,13 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
 
   // ---------- Things the <video> tells us ----------
   const onLoadedMetadata = () => {
-    const v = videoRef.current;
+    const v = player();
+    if (!v) return;
     setDuration(v.duration || 0);
     // First person to load a movie makes it the room's movie.
     const s = syncRef.current;
     if (!s?.source) {
-      socket.emit("sync-source", { name: local.name, duration: v.duration, url: local.url || null });
+      socket.emit("sync-source", { name: (local.youtube && titleRef.current) || local.name, duration: v.duration, url: local.url || null });
     } else if (!s.source.duration && v.duration) {
       socket.emit("sync-duration", { duration: v.duration });
     }
@@ -193,7 +231,7 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
 
   // A stream can have picture but audio Chrome can't decode: notice that and say what to do.
   useEffect(() => {
-    if (!local || local.isFile === undefined) return;
+    if (!local || local.youtube) return;
     const t = setInterval(() => {
       const v = videoRef.current;
       if (!v || v.paused || v.currentTime < 6 || typeof v.webkitAudioDecodedByteCount !== "number") return;
@@ -207,7 +245,7 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
   const onWaiting = () => {
     clearTimeout(waitingTimer.current);
     waitingTimer.current = setTimeout(() => {
-      const v = videoRef.current;
+      const v = player();
       if (syncRef.current?.playing && v && v.readyState < 3) {
         iPausedForBuffering.current = true;
         socket.emit("sync-action", { action: "pause", position: v.currentTime, reason: "buffering" });
@@ -219,13 +257,20 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
     const s = syncRef.current;
     if (iPausedForBuffering.current && s && !s.playing && s.reason === "buffering" && s.byId === clientId) {
       iPausedForBuffering.current = false;
-      socket.emit("sync-action", { action: "play", position: videoRef.current.currentTime });
+      socket.emit("sync-action", { action: "play", position: player()?.currentTime || 0 });
     }
   };
 
+  const onLoadedMetadataRef = useRef(onLoadedMetadata);
+  onLoadedMetadataRef.current = onLoadedMetadata;
+  const onWaitingRef = useRef(onWaiting);
+  onWaitingRef.current = onWaiting;
+  const onCanPlayRef = useRef(onCanPlay);
+  onCanPlayRef.current = onCanPlay;
+
   // ---------- My controls (these are the only things that send to the room) ----------
   const togglePlay = () => {
-    const v = videoRef.current;
+    const v = player();
     if (!v || !source) return;
     const playing = syncRef.current.playing;
     socket.emit("sync-action", { action: playing ? "pause" : "play", position: v.currentTime });
@@ -234,7 +279,7 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
     else v.play().catch(() => setNeedsTap(true));
   };
   const seekTo = (t) => {
-    const v = videoRef.current;
+    const v = player();
     if (!v) return;
     const pos = Math.max(0, Math.min(t, (v.duration || t) - 0.5));
     v.currentTime = pos;
@@ -244,8 +289,8 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
   const onKey = (e) => {
     if (e.target.tagName === "INPUT") return;
     if (e.code === "Space" || e.key === "k") { e.preventDefault(); togglePlay(); }
-    if (e.key === "ArrowRight") { e.preventDefault(); seekTo((videoRef.current?.currentTime || 0) + 10); }
-    if (e.key === "ArrowLeft") { e.preventDefault(); seekTo((videoRef.current?.currentTime || 0) - 10); }
+    if (e.key === "ArrowRight") { e.preventDefault(); seekTo((player()?.currentTime || 0) + 10); }
+    if (e.key === "ArrowLeft") { e.preventDefault(); seekTo((player()?.currentTime || 0) - 10); }
     if (e.key === "f") fullscreen();
   };
 
@@ -272,21 +317,8 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
     if (tracks?.length) tracks[0].mode = subsUrl ? "showing" : "disabled";
   }, [subsUrl]);
 
-  // Movie volume, with "ducking" while someone else talks (same as screen share).
-  useEffect(() => {
-    const v = videoRef.current;
-    if (!v) return;
-    const target = volume * (duck ? 0.3 : 1);
-    let raf;
-    const step = () => {
-      const d = target - v.volume;
-      if (Math.abs(d) < 0.02) { v.volume = target; return; }
-      v.volume = Math.min(1, Math.max(0, v.volume + d * (duck ? 0.25 : 0.08)));
-      raf = requestAnimationFrame(step);
-    };
-    step();
-    return () => cancelAnimationFrame(raf);
-  }, [volume, duck, local]);
+  // Movie volume (0–200%, same setting as the Sound panel), dipping while someone else talks.
+  useMovieLevel(player, duck, `${local?.src || local?.url}|${!!ytRef.current}|${duration}`, !!local);
 
   // Duration mismatch = probably a different cut or a different file.
   const mismatch = source?.duration && duration && Math.abs(source.duration - duration) > 5;
@@ -298,7 +330,7 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
     <div className="stage sync-stage" ref={boxRef} tabIndex={0} onKeyDown={onKey}>
       <video
         ref={videoRef}
-        className={local ? "on" : ""}
+        className={local && !local.youtube ? "on" : ""}
         playsInline
         onLoadedMetadata={onLoadedMetadata}
         onTimeUpdate={(e) => setCurrent(e.currentTarget.currentTime)}
@@ -310,6 +342,8 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
       >
         {subsUrl && <track kind="subtitles" src={subsUrl} srcLang="en" label="Subtitles" default />}
       </video>
+      <div className={`yt-mount ${local?.youtube ? "on" : ""}`} ref={ytMountRef} />
+      {local?.youtube && <div className="yt-shield" onClick={togglePlay} aria-hidden="true" />}
 
       {!local && (
         <div className={`stage-empty sync-pick ${pick?.backdrop ? "has-pick" : ""}`}
@@ -333,7 +367,7 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
               <input type="file" accept="video/*,.mkv,.mp4,.webm,.mov,.m4v" hidden onChange={(e) => loadFile(e.target.files?.[0])} />
             </label>
             <form className="link-form" onSubmit={(e) => { e.preventDefault(); loadLink(linkDraft); }}>
-              <input value={linkDraft} onChange={(e) => setLinkDraft(e.target.value)} placeholder="…or paste a video or Stremio link" />
+              <input value={linkDraft} onChange={(e) => setLinkDraft(e.target.value)} placeholder="…or paste a YouTube, video or Stremio link" />
               <button className="btn btn-ghost" type="submit">Load</button>
             </form>
             {source?.url && source.byId !== clientId && (
@@ -341,6 +375,8 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
                 <button className="btn btn-primary stremio-btn" onClick={() => loadLink(source.url, source.name)}>
                   Play it from my Stremio
                 </button>
+              ) : isYouTube(source.url) ? (
+                <button className="btn btn-primary" onClick={() => loadLink(source.url, source.name)}>▶ Watch on YouTube together</button>
               ) : isLocalLink(source.url) ? (
                 <p className="hint">{sourceOwner}'s link only works on their computer. Load your own copy instead.</p>
               ) : (
@@ -379,10 +415,10 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
             </span>
             {mismatch && <span className="warn-pill" title="Your copy's length is different from the room's movie">Different length: {fmt(duration)} vs {fmt(source.duration)}</span>}
             <div className="stage-tools">
-              <label className="icon-btn" title="Add subtitles (.srt or .vtt) — just for you">
+              {!local.youtube && <label className="icon-btn" title="Add subtitles (.srt or .vtt) — just for you">
                 CC
                 <input type="file" accept=".srt,.vtt" hidden onChange={(e) => loadSubs(e.target.files?.[0])} />
-              </label>
+              </label>}
               <button className="icon-btn" onClick={fullscreen} aria-label="Fullscreen">⛶</button>
             </div>
           </div>
@@ -401,8 +437,9 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
               style={{ "--pct": `${duration ? (Math.min(shown, duration) / duration) * 100 : 0}%` }}
             />
             <span className="time">{fmt(duration)}</span>
-            <input className="volume" type="range" min="0" max="1" step="0.05" value={volume}
-              onChange={(e) => setVolume(Number(e.target.value))} aria-label="Volume (just for you)" />
+            <input className="volume" type="range" min="0" max="2" step="0.05" value={levels.movie}
+              onChange={(e) => setLevels({ movie: Number(e.target.value) })} aria-label="Volume (just for you)"
+              title={`Volume ${Math.round(levels.movie * 100)}% (just for you)`} />
           </div>
 
           {loadError && <p className="sync-error">{loadError}</p>}
@@ -410,7 +447,7 @@ export default function SyncStage({ sync, duck, floaters, flash, members, pick }
       )}
 
       {needsTap && local && sync?.playing && (
-        <button className="tap-to-watch" onClick={() => videoRef.current?.play().then(() => setNeedsTap(false))}>
+        <button className="tap-to-watch" onClick={() => player()?.play().then(() => setNeedsTap(false)).catch(() => {})}>
           <span>▶</span> Tap to join the movie
         </button>
       )}

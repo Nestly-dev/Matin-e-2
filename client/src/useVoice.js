@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { socket, clientId } from "./socket.js";
 import { loadIceServers } from "./ice.js";
+import { hifiOpus } from "./opus.js";
+import { applyLevel, getLevels, releaseLevel, useLevels, voiceLevel } from "./sound-levels.js";
 
 /**
  * Voice chat between everyone in the room.
@@ -31,6 +33,12 @@ export function useVoice({ selfId, members }) {
   const chain = useRef(Promise.resolve()); // handle voice events one at a time, in order
   const ctxRef = useRef(null); // AudioContext used only for measuring loudness
   const meters = useRef(new Map()); // id -> { src, an, buf, lastLoud }
+
+  // Your volume for each person (Sound panel). Applied whenever you change it.
+  const levels = useLevels();
+  useEffect(() => {
+    peers.current.forEach((p, id) => { if (p.audio) applyLevel(p.audio, voiceLevel(levels, id)); });
+  }, [levels]);
 
   const run = (fn) => {
     chain.current = chain.current.then(fn).catch((e) => console.warn("voice error", e));
@@ -88,6 +96,7 @@ export function useVoice({ selfId, members }) {
     clearTimeout(p.retry);
     p.pc.close();
     if (p.audio) {
+      releaseLevel(p.audio);
       p.audio.pause();
       p.audio.srcObject = null;
     }
@@ -112,6 +121,7 @@ export function useVoice({ selfId, members }) {
       audio.autoplay = true;
       audio.srcObject = stream; // playing it through an <audio> element also lets echo cancellation see it
       entry.audio = audio;
+      applyLevel(audio, voiceLevel(getLevels(), id)); // your volume for this person
       audio.play().catch(() => setNeedsUnlock(true));
       addMeter(id, stream);
     };
@@ -158,7 +168,7 @@ export function useVoice({ selfId, members }) {
     if (data.type === "offer") {
       const entry = await createPeer(from);
       const { pc } = entry;
-      await pc.setRemoteDescription(data.sdp);
+      await pc.setRemoteDescription({ type: data.sdp.type, sdp: hifiOpus(data.sdp.sdp, { stereo: false, kbps: 64 }) });
       const t = voiceTransceiver(pc);
       if (t) {
         t.direction = "sendrecv"; // so we can talk back later without re-negotiating
@@ -174,7 +184,7 @@ export function useVoice({ selfId, members }) {
     if (!entry) return;
     if (data.type === "answer") {
       if (entry.pc.signalingState !== "have-local-offer") return;
-      await entry.pc.setRemoteDescription(data.sdp);
+      await entry.pc.setRemoteDescription({ type: data.sdp.type, sdp: hifiOpus(data.sdp.sdp, { stereo: false, kbps: 64 }) });
       await flushCandidates(entry);
     } else if (data.type === "candidate") {
       // Candidates can arrive before the description they belong to: hold them until then.

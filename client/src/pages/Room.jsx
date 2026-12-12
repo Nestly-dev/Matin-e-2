@@ -4,6 +4,9 @@ import { socket, clientId } from "../socket.js";
 import { useScreenShare, QUALITY } from "../useScreenShare.js";
 import { useVoice } from "../useVoice.js";
 import { useCamera } from "../useCamera.js";
+import { setLevels, useLevels, useMovieLevel } from "../sound-levels.js";
+import SoundPanel from "../components/SoundPanel.jsx";
+import { isYouTube } from "../youtube.js";
 import VideoBubbles from "../components/VideoBubbles.jsx";
 import { GameBoard, GamePicker } from "../components/Games.jsx";
 import SyncStage, { syncSnapshot } from "../SyncStage.jsx";
@@ -65,6 +68,7 @@ export default function Room() {
   const [game, setGame] = useState(null); // the mini game on in this room, if any
   const [gamePicker, setGamePicker] = useState(() => params.has("games"));
   const [gameHidden, setGameHidden] = useState(false);
+  const [soundOpen, setSoundOpen] = useState(false);
 
   const { isSharer, localStream, remoteStream, connState, hasAudio, quality, setQuality, stats, startShare, stopShare, reconnect, reconcile } =
     useScreenShare({ selfId, sharerId });
@@ -402,6 +406,16 @@ export default function Room() {
           <button className={`btn btn-ghost games-btn ${game ? "on" : ""}`}
             onClick={() => (game ? setGameHidden((h) => !h) : setGamePicker(true))}
             title="Mini games for the two of you">🎲 {game ? (gameHidden ? "Show game" : "Hide game") : "Games"}</button>
+          <div className="sound-wrap">
+            <button className={`btn btn-ghost sound-btn ${soundOpen ? "on" : ""}`} onClick={() => setSoundOpen((o) => !o)}
+              aria-expanded={soundOpen} title="Volume of the movie and of each person">
+              <SpeakerIcon /> Sound
+            </button>
+            {soundOpen && (
+              <SoundPanel members={members} selfId={selfId} onClose={() => setSoundOpen(false)}
+                youtube={mode === "sync" && isYouTube(sync?.source?.url)} />
+            )}
+          </div>
           <div className="mode-switch" role="radiogroup" aria-label="How to watch">
             <button role="radio" aria-checked={mode === "share"} className={mode === "share" ? "active" : ""}
               onClick={() => switchMode("share")} title="Share any tab: YouTube, websites, anything">Screen share</button>
@@ -488,6 +502,16 @@ function PopOutIcon() {
   );
 }
 
+function SpeakerIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M11 5L6 9H2v6h4l5 4V5z" />
+      <path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" />
+    </svg>
+  );
+}
+
 function CamIcon({ off }) {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
@@ -531,7 +555,7 @@ function Stage({ isSharer, localStream, remoteStream, connState, sharerName, som
   const videoRef = useRef(null);
   const boxRef = useRef(null);
   const [needsTap, setNeedsTap] = useState(false);
-  const [volume, setVolume] = useState(1);
+  const levels = useLevels();
 
   const stream = isSharer ? localStream : remoteStream;
 
@@ -545,25 +569,9 @@ function Stage({ isSharer, localStream, remoteStream, connState, sharerName, som
     v.play().then(() => setNeedsTap(false)).catch(() => setNeedsTap(true)); // browsers block sound until a tap
   }, [stream, isSharer]);
 
-  // Movie volume. While someone else talks, gently dip the movie ("ducking") so you can hear them,
-  // then bring it back. The fade avoids an abrupt jump.
-  useEffect(() => {
-    const v = videoRef.current;
-    if (!v) return;
-    const target = volume * (duck ? 0.3 : 1);
-    let raf;
-    const step = () => {
-      const diff = target - v.volume;
-      if (Math.abs(diff) < 0.02) {
-        v.volume = target;
-        return;
-      }
-      v.volume = Math.min(1, Math.max(0, v.volume + diff * (duck ? 0.25 : 0.08))); // dip fast, recover slowly
-      raf = requestAnimationFrame(step);
-    };
-    step();
-    return () => cancelAnimationFrame(raf);
-  }, [volume, duck]);
+  // Movie volume (0–200%, from the Sound panel), dipping while someone else talks.
+  // The sharer's own preview stays muted so they don't hear the movie twice.
+  useMovieLevel(() => videoRef.current, duck, stream, !isSharer && !!stream);
 
   const fullscreen = () => {
     const el = boxRef.current;
@@ -644,8 +652,9 @@ function Stage({ isSharer, localStream, remoteStream, connState, sharerName, som
           <StatsPill stats={stats} isSharer={isSharer} />
           <div className="stage-tools">
             {!isSharer && (
-              <input className="volume" type="range" min="0" max="1" step="0.05" value={volume}
-                onChange={(e) => setVolume(Number(e.target.value))} aria-label="Volume" />
+              <input className="volume" type="range" min="0" max="2" step="0.05" value={levels.movie}
+                onChange={(e) => setLevels({ movie: Number(e.target.value) })} aria-label="Movie volume"
+                title={`Movie volume ${Math.round(levels.movie * 100)}%`} />
             )}
             <button className="icon-btn" onClick={fullscreen} aria-label="Fullscreen">⛶</button>
           </div>
