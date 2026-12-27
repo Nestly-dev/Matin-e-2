@@ -22,8 +22,15 @@ window.addEventListener("beforeinstallprompt", (e) => {
 });
 window.addEventListener("appinstalled", () => { deferred = null; emit(); });
 
+// Opened from the Matinée iPhone app (its start screen adds ?source=ios)? Remember it,
+// so the app never shows "install me" hints.
+try {
+  if (new URLSearchParams(window.location.search).get("source") === "ios") localStorage.setItem("matinee-native", "ios");
+} catch { /* fine */ }
+export const isNativeApp = () => { try { return localStorage.getItem("matinee-native") === "ios"; } catch { return false; } };
+
 export const isStandalone = () =>
-  window.matchMedia?.("(display-mode: standalone)").matches || window.navigator.standalone === true;
+  isNativeApp() || window.matchMedia?.("(display-mode: standalone)").matches || window.navigator.standalone === true;
 const ua = navigator.userAgent;
 export const isIOS = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
 export const isPhone = isIOS || /Android/i.test(ua);

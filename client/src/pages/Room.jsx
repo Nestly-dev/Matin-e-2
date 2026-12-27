@@ -72,6 +72,20 @@ export default function Room() {
   const [gameHidden, setGameHidden] = useState(false);
   const [soundOpen, setSoundOpen] = useState(false);
 
+  // Keep the screen awake while you're in a room (phones would otherwise dim mid-movie).
+  useEffect(() => {
+    if (!("wakeLock" in navigator)) return;
+    let lock = null;
+    let gone = false;
+    const take = () => {
+      if (gone || document.visibilityState !== "visible") return;
+      navigator.wakeLock.request("screen").then((l) => { if (gone) l.release(); else lock = l; }).catch(() => {});
+    };
+    take();
+    document.addEventListener("visibilitychange", take); // the lock drops when you leave the app; take it back
+    return () => { gone = true; document.removeEventListener("visibilitychange", take); lock?.release().catch(() => {}); };
+  }, []);
+
   const { isSharer, localStream, remoteStream, connState, hasAudio, quality, setQuality, stats, startShare, stopShare, reconnect, reconcile } =
     useScreenShare({ selfId, sharerId });
   const reconcileRef = useRef(reconcile);

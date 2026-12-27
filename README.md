@@ -173,3 +173,9 @@ browsers don't allow screen capture.
 
 Files: `client/public/manifest.webmanifest` (name, colours, icons), `client/public/icons/`,
 `client/public/sw.js` (only shows an offline page; never caches the app, so updates are instant).
+
+## iPhone app
+
+There's also a real iPhone app in [`mobile/`](mobile/README.md): Matinée with its own icon and a
+"waking up" start screen, background audio and keep-awake. It opens the live site, so web
+updates reach it instantly. Build it from your Mac with Xcode; the steps are in `mobile/README.md`.

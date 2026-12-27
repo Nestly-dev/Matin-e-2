@@ -1,0 +1,30 @@
+{
+  "appId": "com.nestly.matinee",
+  "appName": "Matinée",
+  "webDir": "www",
+  "backgroundColor": "#0d0b0a",
+  "server": {
+    "allowNavigation": ["matinee-oszl.onrender.com"],
+    "errorPath": "offline.html"
+  },
+  "ios": {
+    "contentInset": "never",
+    "backgroundColor": "#0d0b0a",
+    "scrollEnabled": true,
+    "allowsLinkPreview": false,
+    "preferredContentMode": "mobile"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 600,
+      "launchAutoHide": true,
+      "backgroundColor": "#0d0b0a",
+      "showSpinner": false
+    },
+    "StatusBar": {
+      "style": "DARK",
+      "backgroundColor": "#0d0b0a",
+      "overlaysWebView": true
+    }
+  }
+}
