@@ -156,3 +156,20 @@ embedding off); Matinée tells you when that happens.
 - **Better movie sound when screen sharing**: stereo at up to 256 kbps (browsers default to
   mono at about 32 kbps for calls), sent ahead of video when the connection is busy.
 - **Clearer voices**: 64 kbps with protection against small network drop-outs.
+
+## Matinée on your phone
+
+Matinée is an installable web app: it gets its own icon and opens full-screen, like any app.
+No app store, and every update you push reaches the phones automatically.
+
+- **iPhone:** open Matinée in Safari → tap **Share** (under **⋯** if you don't see it) →
+  **Add to Home Screen**. Matinée shows a small card with these steps until it's installed.
+- **Android:** open it in Chrome and tap **Install app** in the top bar (or Chrome's menu →
+  **Install app** / **Add to Home screen**).
+
+On a phone you can watch shared screens, use Movie sync (videos and YouTube), voice, camera
+bubbles, chat, games and Lolo. Sharing a screen and Stremio sync need a computer: phone
+browsers don't allow screen capture.
+
+Files: `client/public/manifest.webmanifest` (name, colours, icons), `client/public/icons/`,
+`client/public/sw.js` (only shows an offline page; never caches the app, so updates are instant).

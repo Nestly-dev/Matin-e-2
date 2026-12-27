@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import DetailSheet from "./DetailSheet.jsx";
 import { useAccount } from "../account.js";
+import { InstallButton, IOSInstallHint } from "./InstallPrompt.jsx";
 
 // The frame around every browse tab: top bar (tabs + search), the page, and the credits footer.
 export default function BrowseLayout() {
@@ -47,6 +48,7 @@ export default function BrowseLayout() {
           </svg>
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search" aria-label="Search movies and shows" />
         </form>
+        <InstallButton />
         {loaded && (user ? (
           <Link to="/account" className="me" title={`Signed in as ${user.displayName}`} aria-label="Your account">
             <span className="avatar" aria-hidden="true">{user.displayName.slice(0, 1).toUpperCase()}</span>
@@ -59,6 +61,7 @@ export default function BrowseLayout() {
       <main className="browse-main">
         <Outlet />
       </main>
+      <IOSInstallHint />
 
       <footer className="credits">
         <a href="https://www.themoviedb.org" target="_blank" rel="noreferrer" className="tmdb-link" aria-label="TMDB">

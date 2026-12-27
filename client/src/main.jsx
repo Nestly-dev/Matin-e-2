@@ -1,5 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import "./install.js";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import BrowseLayout from "./components/BrowseLayout.jsx";
 import HomeTab from "./pages/HomeTab.jsx";

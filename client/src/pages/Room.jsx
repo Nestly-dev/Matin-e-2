@@ -7,6 +7,7 @@ import { useCamera } from "../useCamera.js";
 import { setLevels, useLevels, useMovieLevel } from "../sound-levels.js";
 import SoundPanel from "../components/SoundPanel.jsx";
 import { isYouTube } from "../youtube.js";
+import { isPhone } from "../install.js";
 import VideoBubbles from "../components/VideoBubbles.jsx";
 import { GameBoard, GamePicker } from "../components/Games.jsx";
 import SyncStage, { syncSnapshot } from "../SyncStage.jsx";
@@ -16,7 +17,8 @@ import ChatPanel from "../components/ChatPanel.jsx";
 import { FloatingChat, pipSupported, usePictureInPicture } from "../components/FloatingChat.jsx";
 
 const EMOJIS = ["😂", "😱", "😭", "❤️", "🔥", "🍿"];
-const canShare = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia;
+// Phones and tablets can't share their screen from a browser (Android's says it can, then refuses).
+const canShare = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && !isPhone;
 
 export default function Room() {
   const { roomId } = useParams();
@@ -396,20 +398,20 @@ export default function Room() {
           <button className={`btn mic-btn ${voice.micOn ? "on" : ""}`} onClick={onMic}
             aria-pressed={voice.micOn} title={voice.micOn ? "Mute your mic" : "Talk to the room"}>
             <MicIcon off={!voice.micOn} />
-            {voice.micOn ? (voice.speaking[selfId] ? "Talking…" : "Mic on") : "Mic off"}
+            <span className="lbl">{voice.micOn ? (voice.speaking[selfId] ? "Talking…" : "Mic on") : "Mic off"}</span>
           </button>
           <button className={`btn mic-btn ${cam.camOn ? "on" : ""}`} onClick={cam.toggleCam}
             aria-pressed={cam.camOn} title={cam.camOn ? "Turn your camera off" : "Show your face in a bubble"}>
             <CamIcon off={!cam.camOn} />
-            {cam.camOn ? "Camera on" : "Camera"}
+            <span className="lbl">{cam.camOn ? "Camera on" : "Camera"}</span>
           </button>
           <button className={`btn btn-ghost games-btn ${game ? "on" : ""}`}
             onClick={() => (game ? setGameHidden((h) => !h) : setGamePicker(true))}
-            title="Mini games for the two of you">🎲 {game ? (gameHidden ? "Show game" : "Hide game") : "Games"}</button>
+            title="Mini games for the two of you"><span aria-hidden="true">🎲</span> <span className="lbl">{game ? (gameHidden ? "Show game" : "Hide game") : "Games"}</span></button>
           <div className="sound-wrap">
             <button className={`btn btn-ghost sound-btn ${soundOpen ? "on" : ""}`} onClick={() => setSoundOpen((o) => !o)}
               aria-expanded={soundOpen} title="Volume of the movie and of each person">
-              <SpeakerIcon /> Sound
+              <SpeakerIcon /> <span className="lbl">Sound</span>
             </button>
             {soundOpen && (
               <SoundPanel members={members} selfId={selfId} onClose={() => setSoundOpen(false)}
@@ -418,9 +420,9 @@ export default function Room() {
           </div>
           <div className="mode-switch" role="radiogroup" aria-label="How to watch">
             <button role="radio" aria-checked={mode === "share"} className={mode === "share" ? "active" : ""}
-              onClick={() => switchMode("share")} title="Share any tab: YouTube, websites, anything">Screen share</button>
+              onClick={() => switchMode("share")} title="Share any tab: YouTube, websites, anything"><span className="long">Screen share</span><span className="short">Screen</span></button>
             <button role="radio" aria-checked={mode === "sync"} className={mode === "sync" ? "active" : ""}
-              onClick={() => switchMode("sync")} title="Everyone plays their own copy in full quality">Movie sync</button>
+              onClick={() => switchMode("sync")} title="Everyone plays their own copy in full quality"><span className="long">Movie sync</span><span className="short">Sync</span></button>
           </div>
           {mode === "sync" ? (
             sync?.source && (
@@ -440,10 +442,11 @@ export default function Room() {
               </div>
             </>
           ) : (
-            <button className="btn btn-primary" onClick={onShare} disabled={!!someoneElseSharing || !canShare}
-              title={!canShare ? "Sharing needs Chrome or Edge on a computer" : undefined}>
-              ▶ Share a tab
-            </button>
+            canShare && (
+              <button className="btn btn-primary" onClick={onShare} disabled={!!someoneElseSharing}>
+                ▶ Share a tab
+              </button>
+            )
           )}
           <div className="reactions">
             {EMOJIS.map((e) => (
@@ -603,8 +606,9 @@ function Stage({ isSharer, localStream, remoteStream, connState, sharerName, som
               <h2>{!joined ? "Finding your seat…" : alone ? "The house is empty. For now." : "The screen is dark"}</h2>
               <p>
                 {alone
-                  ? "Send the invite link to your person. When they arrive, one of you shares a movie tab."
-                  : "Open your movie in a Chrome tab (Stremio Web works great), then share it here."}
+                  ? (canShare ? "Send the invite link to your person. When they arrive, one of you shares a movie tab." : "Send the invite link to your person. Then pick a YouTube video or a movie in Movie sync, or wait for them to share their screen.")
+                  : canShare ? "Open your movie in a Chrome tab (Stremio Web works great), then share it here."
+                  : "When someone shares their screen from a computer, it plays right here. Or switch to Movie sync to watch YouTube or a video together."}
               </p>
               <div className="stage-actions">
                 {alone && <button className="btn btn-ghost" onClick={onInvite}>Copy invite link</button>}
@@ -615,7 +619,7 @@ function Stage({ isSharer, localStream, remoteStream, connState, sharerName, som
                       title="For the Stremio desktop app or any other app">Share an app</button>
                   </>
                 ) : (
-                  <p className="hint">You can watch from this device. Sharing needs Chrome or Edge on a computer.</p>
+                  <p className="hint">Sharing a screen needs a computer. You can watch it here.</p>
                 )}
               </div>
               {canShare && (
